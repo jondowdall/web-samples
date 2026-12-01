@@ -567,6 +567,7 @@
             top: 2em;
             left: 0;
             width: 30%;
+            max-width: 30em;
             max-height: calc(100% - 2em);
         }
 
@@ -2203,8 +2204,8 @@
                 if (string) {
                     const data = JSON.parse(string, reviver);
                     // Resolve state data for actions as reviver function cannot be async.
-                    await Promise.all(data.content.filter((action) => action.state?.unresolved)
-                        .map(async (action) => await action.resolve()));
+                    await Promise.all(
+                        data.content.map(async (action) => await action.resolve()));
                     data.content.filter((action) => action instanceof Action)
                         .forEach((action) => this.add(action, false));
                     this.position = data.content.length;//data.position;
@@ -2603,7 +2604,6 @@
                     up: [...app.view.camera.up],
                 };
                 if (this.moved) {
-                    //actionHistory.add(new MoveCameraAction(this.start, end));
                     addMoveCameraAction(this.start, end);
                 }
             }
@@ -2668,7 +2668,6 @@
                     up: [...app.view.camera.up],
                 };
                 if (this.moved) {
-                    //actionHistory.add(new MoveCameraAction(this.start, end));
                     addMoveCameraAction(this.start, end);
                 }
             }
@@ -2838,7 +2837,6 @@
                     up: [...app.view.camera.up],
                 };
                 if (this.moved) {
-                    //actionHistory.add(new MoveCameraAction(this.start, end));
                     addMoveCameraAction(this.start, end);
                 }
             }
@@ -2864,7 +2862,7 @@
             }
             mouseMove(event) { }
             mouseUp(event) {
-                if (document.exitPointerLock) {
+                if (document.pointerLockElement) {
                     document.exitPointerLock();
                 }
             }
@@ -2921,8 +2919,10 @@
          */
         class wallEditMode extends inputMode {
             static name = 'edit walls';
-            constructor(wall) {
+            constructor(action) {
                 super();
+                this.action = action;
+                const wall = this.action.wall;
                 this.wall = wall || new CreateWall();
                 if (this.wall.points.length > 1) {
                     setAction(pickPoint, null, this.wall.points);
@@ -2972,6 +2972,9 @@
                 }
             }
             mouseUp(event) {
+                if (document.pointerLockElement) {
+                    document.exitPointerLock();
+                }
                 this.completeAction();
             }
             keyDown(event) {
@@ -2979,7 +2982,7 @@
                     this.completeAction();
                 } else if (event.key === 'Escape') {
                     if (!app.action.nearest) {
-                        if (this.wall.points.length > 2) {
+                        if (this.addPoint && this.wall.points.length > 2) {
                             this.wall.points.pop();
                         }
                         setAction(pickPoint, null, this.wall.points);
@@ -2988,10 +2991,11 @@
                     }
                 } else if (event.key === 'c') {
                     this.wall.closed = true;
-                    if (this.wall.points.length > 2) {
+                    if (this.addPoint && this.wall.points.length > 2) {
                         this.wall.points.pop();
                         setAction(pickPoint, null, this.wall.points);
                     }
+                    this.action.inputs[3].node.checked = true;
                 } else if (event.key === 'i') {
                     this.wall.offsetDirection = this.wall.offsetDirection * -1;
                 } else if (event.key === '/' && app.action instanceof movePoint) {
@@ -3010,6 +3014,7 @@
                             app.action.point[2] = p2[2];
                         }
                         app.action.moved = true;
+                        setAction(pickPoint, null, this.wall.points);
                     }
                 } else if (event.key === 'Delete' && app.action instanceof movePoint) {
                     if (this.wall.points.length > 2) {
@@ -3019,7 +3024,10 @@
                             setAction(pickPoint, null, this.wall.points);
                         }
                     }
+                } else {
+                    return false;
                 }
+                return true;
             }
         }
 
@@ -10483,11 +10491,14 @@
          * Class used for interactive wall building.
          */
         class CreateWall {
-            constructor(point = [0, 0, 0]) {
-                this.offsetDirection = -1;
-                this.points = [point];
-                this.height = 2400 * app.scale;
-                this.thickness = Vector.scaled([50, 50], app.scale);
+            constructor(parent, points=[0,0,0], height=2400, inner=50, outer=50, closed=false, offset=-1, point = [0, 0, 0]) {
+                this.offsetDirection = offset;
+                
+                this.parent = parent;
+                this.points = points;
+                this.height = height * app.scale;
+                this.thickness = Vector.scaled([inner, outer], app.scale);
+                this.closed = closed;
                 this.world = identityMatrix();
                 this.texture = addTexture('white');
 
@@ -10514,6 +10525,7 @@
             addPoint(point) {
                 this.points.push(point);
                 this.update();
+                actionHistory.save(actionHistory.id);
             }
             update() {
                 if (this.points < 2) {
@@ -10709,7 +10721,7 @@
                 }
 
                 if (app.action?.nearest && app.action.nearest.dist < 8) {
-                    ctx.strokeStyle = 'yellow';
+                    ctx.strokeStyle = 'red';
                     const projected = toScreen(app.action.nearest.point);
                     ctx.beginPath();
                     ctx.arc(...projected, 5, 0, 2 * Math.PI);
@@ -12741,13 +12753,14 @@
             const actionTypes = {
                 setView: SetViewAction,
                 setVariable: SetVariableAction,
-                //                command: CommandAction,
                 moveParts: MovePartAction,
                 moveCamera: MoveCameraAction,
             };
             userCommands.forEach((userCommand) => actionTypes[userCommand.name] = userCommand);
             if (value?.action && actionTypes[value.action]?.fromJSON) {
-                return actionTypes[value.action].fromJSON(value);
+                const action = actionTypes[value.action].fromJSON(value);
+                action.time = new Date(value.time);
+                return action;
             }
             return value;
         }
@@ -12798,6 +12811,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor() {
                 this.time = new Date();
             }
+            async resolve() {}
         }
 
         /**
@@ -12812,6 +12826,9 @@ ${vectorFixed(closest[0].local)}`;
                 this.subject = subject;
                 this.viewName = viewName;
                 this.previous = app.view;
+            }
+            async resolve() {
+                this.subject = await this.subject;
             }
             undo() {
                 app.view = this.previous ?? app.view;
@@ -12881,52 +12898,6 @@ ${vectorFixed(closest[0].local)}`;
                 variable.prior = definition.prior;
                 if (variable) {
                     const action = SetVariableAction(variable);
-                    action.time = new Date(definition.time);
-                    return action;
-                }
-            }
-        }
-
-        /**
-         * Record a user command.
-         */
-        class CommandAction extends Action {
-            constructor(command, text, state) {
-                super();
-                this.title = 'Command';
-                this.command = command;
-                this.text = text;
-                this.state = state;
-            }
-            get detail() {
-                return this.command.description;
-            }
-            async resolve() {
-                await this.command.resolve(this.state);
-            }
-            async undo() {
-                if (this.command.undo) {
-                    this.command.undo(this.state);
-                }
-            }
-            async redo() {
-                if (this.command.redo) {
-                    this.command.redo(this.state);
-                }
-            }
-            toJSON() {
-                return {
-                    action: 'command',
-                    commandName: this.command.name,
-                    time: this.time.getTime(),
-                    text: this.text,
-                    state: this.command.serialise(this.state),
-                };
-            }
-            static fromJSON(definition) {
-                const command = userCommands.find((command) => command.name === definition.commandName);
-                if (command) {
-                    const action = command.fromJSON(definition);
                     action.time = new Date(definition.time);
                     return action;
                 }
@@ -13055,7 +13026,6 @@ ${vectorFixed(closest[0].local)}`;
                         lookAt: [...app.view.camera.lookAt],
                         up: [...app.view.camera.up],
                     }
-                    //actionHistory.add(new MoveCameraAction(action.start, end));
                     addMoveCameraAction(action.start, end);
                 }
             } else if (app.mode.at(-1) instanceof wallEditMode) {
@@ -16190,12 +16160,12 @@ ${vectorFixed(closest[0].local)}`;
         function addCanvasEvents(canvas) {
             canvas.tabIndex = 0;
             canvas.addEventListener('keydown', (event) => {
-                app.mode.at(-1).keyDown(event);
                 if (app.showKeys) {
                     report(event.key);
                 }
+                if (app.mode.at(-1).keyDown(event)) {
 
-                if (event.ctrlKey && ctrlMapping[event.key]) {
+                } else if (event.ctrlKey && ctrlMapping[event.key]) {
                     event.preventDefault();
                     ctrlMapping[event.key](event);
                 } else if (event.shiftKey && event.altKey && altShiftMapping[event.key]) {
@@ -16303,7 +16273,6 @@ ${vectorFixed(closest[0].local)}`;
                     lookAt: app.view.camera.lookAt,
                     up: app.view.camera.up,
                 };
-                //actionHistory.add(new MoveCameraAction(start, end));
                 addMoveCameraAction(start, end);
             });
 
@@ -16973,15 +16942,37 @@ ${vectorFixed(closest[0].local)}`;
          * Prototype for user commands.
          */
         class UserCommand extends Action {
-            constructor() {
+            constructor(inputs={}) {
                 super();
-                //this.text = text;
-                //this.parameters = text.replace(this.constructor.name, '').trim().split(/\s*[;\|\t\u{1f}]\s*/ug);
-                //const state = this.action(this.parameters);
-                //this.detail = ['Add a wall'];
+                this.inputs = this.constructor.inputs.map((input) => {
+                    const instance = { ...input};
+                    if (inputs[input.name] !== undefined) {
+                        instance.value = inputs[input.name];
+                    }
+                    return instance;
+                });
             }
             static getParameters(text) {
-                return text.replace(this.constructor.name, '').trim().split(/\s*[;\|\t\u{1f}]\s*/ug);
+                const parameters = text.replace(this.name, '').trim();
+                if (parameters !== '') {
+                    return parameters.split(/\s*[;\|\t\u{1f}]\s*/ug);
+                }
+                return [];
+            }
+            static fromText(text) {
+                if (text.startsWith(this.name)) {
+                    const parameterString = text.replace(this.name, '').trim();
+                    if (parameterString !== '') {
+                        const parameters = parameterString.split(/\s*[;\|\t\u{1f}]\s*/ug);
+                        if (app.selected) {
+                            parameters.unshift([...app.selected]);
+                        } else {
+                            // ToDo handle named parts
+                        }
+                        return this.fromParameters(...parameters);
+                    }
+                    return new this([...app.selected]);
+                }
             }
             /**
              * Create a control for the specified input based on its type.
@@ -16989,23 +16980,48 @@ ${vectorFixed(closest[0].local)}`;
             makeControl(input) {
                 return {
                     bool(input) {
-
+                        input.node = document.createElement('input');
+                        input.node.type = 'checkbox';
+                        input.node.checked = input.value ?? input.default;
+                        input.node.addEventListener('change', (event) => {
+                            input.value = input.node.checked;
+                            input.action(this, input.node.checked);
+                            actionHistory.save(actionHistory.id);
+                        });
+                        return input.node;
                     },
                     integer(input) {
-
+                        input.node = document.createElement('input');
+                        input.node.type = 'number';
+                        input.node.step = 1;
+                        input.node.valueAsNumber = input.value ?? input.default;
+                        input.node.addEventListener('change', (event) => {
+                            input.value = input.node.valueAsNumber;
+                            input.action(this, input.node.valueAsNumber);
+                            actionHistory.save(actionHistory.id);
+                        });
+                        return input.node;
                     },
                     float: (input) => {
-                        const node = document.createElement('input');
-                        node.type = 'number';
-                        if (input.default) {
-                            node.value = input.default;
-                        }
-                        node.addEventListener('change', (event) =>
-                            input.action(this, node.valueAsNumber));
-                        return node;
+                        input.node = document.createElement('input');
+                        input.node.type = 'number';
+                        input.node.valueAsNumber = input.value ?? input.default;
+                        input.node.addEventListener('change', (event) => {
+                            input.value = input.node.valueAsNumber;
+                            input.action(this, input.node.valueAsNumber);
+                            actionHistory.save(actionHistory.id);
+                        });
+                        return input.node;
                     },
                     string(input) {
-
+                        input.node = document.createElement('input');
+                        input.node.valueAsNumber = input.value ?? input.default;
+                        input.node.addEventListener('change', (event) => {
+                            input.value = input.node.value;
+                            input.action(this, input.node.value);
+                            actionHistory.save(actionHistory.id);
+                        });
+                        return input.node;
                     },
                     Vector3(input) {
                         const node = document.createElement('div');
@@ -17015,15 +17031,17 @@ ${vectorFixed(closest[0].local)}`;
                             document.createElement('input'),
                             document.createElement('input'),
                         ];
-                        values.forEach((node, i) => {
+                        input.nodes = values.map((node, i) => {
                             node.type = 'number';
-                            if (input.default) {
-                                node.value = input.default[i];
-                            }
-                            node.addEventListener('change', (event) =>
-                                input.action(this, node.valueAsNumber));
+                            node.value = input?.value[i] ?? input.default[i];
+                            node.addEventListener('change', (event) => {
+                                input.value[i] = node.valueAsNumber;
+                                input.action(this, node.valueAsNumber);
+                                actionHistory.save(actionHistory.id);
+                            });
+                            return node;
                         });
-                        node.append(...values);
+                        node.append(...input.nodes);
                         return node;
                     },
                     Room(input) {
@@ -17031,10 +17049,15 @@ ${vectorFixed(closest[0].local)}`;
                         return node;
                     },
                     'List of Parts'(input) {
-                        const node = document.createElement('div');
-                        return node;
+                        input.node = document.createElement('div');
+                        input.node.append(...this.parts.map((part) => {
+                            const partNode = document.createElement('div');
+                            partNode.innerText = part.name;
+                            return partNode;
+                        }));
+                        return input.node;
                     },
-                }[input.type](input);
+                }[input.type].call(this, input);
             }
             get title() {
                 return this.constructor.name;
@@ -17042,21 +17065,30 @@ ${vectorFixed(closest[0].local)}`;
             get controls() {
                 return this.inputs.flatMap((input) => [input.name, this.makeControl(input)]);
             }
-            run() {
-                this.state = this.action(this.parameters);
-                actionHistory.add(this);
-                //actionHistory.add(new CommandAction(this, this.text));
+            redo() {
+                this.run();
             }
-            serialise() {
-            }
+        }
+
+        /**
+         *
+         **/
+        class ParameterlessCommand extends UserCommand {
             static fromJSON(definition) {
-                const state = this.recreateState(definition.state);
-                //actionHistory.add(this);
-                //return new CommandAction(this, definition.text, state);
+                return new this();
             }
-            recreateState(json) {
-                // Empty function for commands that don't require state to be retained.
+            static fromText(text) {
+                if (text.startsWith(this.name)) {
+                    return new this();
+                }
             }
+            toJSON() {
+                return {
+                    action: this.constructor.name,
+                    time: this.time.getTime(),
+                }
+            }
+            inputs = [];
         }
 
         /**
@@ -17073,63 +17105,64 @@ ${vectorFixed(closest[0].local)}`;
                     type: 'List of Parts',
                 }
             ]
-            constructor(parts, viewDirection, up) {
+            static fromJSON(definition) {
+                return new this(definition.parts);
+            }
+            static fromText(text) {
+                if (text.startsWith(this.name)) {
+                    const parameters = this.getParameters(text);
+                    let parts;
+                    if (parameters.length > 0) {
+                        parts = parameters.flatMap((name) => app.allParts.filter((part) => part.name === name));
+                    } else {
+                        parts = [...app.selected];
+                    }
+                    return new this(parts);
+                }
+            }
+            constructor(parts=[], viewDirection, up) {
                 super();
                 this.parts = parts;
                 this.viewDirection = viewDirection;
                 this.up = up;
-                this.inputs = SetViewCommand.inputs.map((input) => ({ ...input }));
+                this.detail = [`Show ${this.constructor.name} view`];
             }
             toJSON() {
                 return {
                     action: this.constructor.name,
-                };
-            }
-            action(parameters = []) {
-                parameters = parameters.filter((name) => name);
-                if (parameters.length > 0) {
-                    const partNames = parameters;
-                    const parts = partNames.flatMap((name) => app.allParts.filter((part) => part.name === name));
-                    app.selected.clear();
-                    parts.forEach((part) => app.selected.add(part));
+                    time: this.time.getTime(),
+                    parts: this.parts.map((part) => part.path().map((part) => part.name)),
+                    prior: this.prior,
                 }
+            }
+            run() {
+                if (this.parts.length) {
+                    app.selected.clear();
+                    this.parts.forEach((part) => app.selected.add(part));
+                }
+                this.prior = app.view.camera.toJSON();
                 setView(this.viewDirection, this.up);
                 return {
                     parts: [...app.selected],
                     prior: app.view?.camera.toJSON(),
                 };
             }
-            serialise() {
-                return {
-                    parts: this.parts.map((part) => part.path().map((part) => part.name)),
-                    prior: this.prior,
+            async resolve() {
+                const paths = [...this.parts];
+                this.parts = [];
+                await Promise.all(paths.map(async (path) =>
+                    this.parts.push(await findPart(path))));
+            }
+            undo() {
+                if (this.prior) {
+                    moveCamera(this.prior.position, this.prior.lookAt, this.prior.up);
                 }
             }
-            recreateState(state) {
-                return {
-                    parts: state.parts,
-                    prior: state.prior,
-                    unresolved: true,
-                }
-            }
-            async resolve(state) {
-                const parts = [];
-                await Promise.all(state.parts.map(async (path) => {
-                    const part = await findPart(path);
-                    if (part) {
-                        parts.push(part);
-                    }
-                }));
-                state.parts = parts;
-            }
-            undo(state) {
-                moveCamera(state.prior.position, state.prior.lookAt, state.prior.up);
-            }
-            redo(state) {
-                if (state.parts.length) {
+            redo() {
+                if (this.parts.length) {
                     app.selected.clear();
-                    state.parts.forEach((part) => app.selected.add(part));
-                    this.action();
+                    this.parts.forEach((part) => app.selected.add(part));
+                    this.run();
                 }
             }
         }
@@ -17154,7 +17187,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 console.log(userCommands.map((command) => command.name).join(', '));
             }
         }
@@ -17178,7 +17211,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 clearScene();
             }
         }
@@ -17201,8 +17234,9 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
-                parameters.forEach((name) => loadFile(name));
+            run() {
+                // ToDo
+                //parameters.forEach((name) => loadFile(name));
             }
         }
 
@@ -17224,7 +17258,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const name = parameters.join(' ');
                 const selected = [...app.selected][0];
                 const type = selected?._node[meta].types?.[name];
@@ -17318,51 +17352,67 @@ ${vectorFixed(closest[0].local)}`;
                         self.wall.thickness[1] = value;
                     }
                 },
-            ]
+                {
+                    name: 'Closed',
+                    type: 'bool',
+                    default: false,
+                    action(self, value) {
+                        self.wall.closed = value;
+                    }
+                },
+            ];
             static fromJSON(definition) {
-                return new AddWall(definition.text);
+                const action = new AddWall(
+                    definition.parent,
+                    definition.points,
+                    definition.inputs,
+                    definition.offset);
+                action.time = new Date(definition.time);
+                action.inputs.forEach((input) => input.value = definition[input.name]);
+                return action;
             }
-            static fromText(text) {
-                if (text.startsWith(AddWall.name)) {
-                    const action = new AddWall();
-                    action.text = text;
-                    return action;
-                }
+            static fromParameters(parent, settings) {
+                const values = settings.split(/\s*,\s*/g).map((i) => parseFloat(i));
+                const inputs = this.inputs.reduce((inputs, input, index) => {
+                    if (values[index] !== undefined) {
+                        inputs[input.namme] = values[index];
+                    }
+                    return inputs;
+                }, {});
+                return new this(parent[0], [[0, 0, 0]], inputs);
             }
-            constructor(text) {
-                super();
-                this.wall = new CreateWall();
-                this.inputs = AddWall.inputs.map((input) => ({ ...input }));
-                this.inputs.forEach((input) => input.value = input.default);
+            constructor(parent, points=[[0,0,0]], inputs) {
+                super(inputs);
+                this.parent = parent;
+                this.points = points;
             }
-            get description() {
-                return 'Add a wall';
+            async resolve() {
+                this.parent = await findPart(this.parent);
             }
             toJSON() {
                 const state = {
                     action: this.constructor.name,
+                    time: this.time.getTime(),
                     text: this.text,
-                    points: this.wall.points,
-                    closed: this.wall.closed,
-                    offset: this.wall.offsetDirection,
+                    points: this.points,
+                    offset: this.offset,
+                    inputs: this.inputs.reduce((inputs, input) => {
+                        inputs[input.name] = input.value;
+                        return inputs;
+                    }, {}),
                 };
-                this.inputs.forEach((input) => state[input.name] = input.value);
                 return state;
             }
             redo() {
-                this.action();
+                this.run();
             }
-            static fromJSON(definition) {
-                const action = new AddWall(definition.text);
-                action.time = new Date(definition.time);
-                action.wall.points = definition.points;
-                action.wall.closed = definition.closed;
-                action.wall.offset = definition.offset;
-                action.inputs.forEach((input) => input.value = definition[input.name]);
-                return action;
-            }
-            async action(parameters) {
-                app.mode.push(new wallEditMode(this.wall));
+            run(parameters) {
+                this.wall = new CreateWall(
+                    this.parent,
+                    this.points,
+                    ...this.inputs.map((input => input.value)),
+                    this.offset);
+                app.mode.push(new wallEditMode(this));
                 app.mode.at(-1).buttons = 1;
                 showActions();
             }
@@ -17424,7 +17474,6 @@ ${vectorFixed(closest[0].local)}`;
             }
             constructor(room) {
                 super();
-                this.inputs = this.constructor.inputs.map((input) => ({ ...input }));
                 this.inputs.forEach((input) => input.value = input.default);
             }
             get description() {
@@ -17436,8 +17485,8 @@ ${vectorFixed(closest[0].local)}`;
                 this.inputs.forEach((input) => state[input.name] = input.value);
                 return state;
             }
-            redo() {
-                this.action();
+            undo() {
+                hideActions();
             }
             static fromJSON(definition) {
                 const action = new AddWall(definition.text);
@@ -17448,7 +17497,7 @@ ${vectorFixed(closest[0].local)}`;
                 action.inputs.forEach((input) => input.value = definition[input.name]);
                 return action;
             }
-            async action(parameters) {
+            async run() {
                 showActions();
             }
         }
@@ -17458,6 +17507,7 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class ExportScene extends UserCommand {
             static name = 'export';
+            static inputs = [];
             static fromJSON(definition) {
                 return new ExportScene();
             }
@@ -17471,9 +17521,8 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
                 this.text = text;
-                this.inputs = [];
             }
-            async action(parameters) {
+            async run() {
                 const table = await getTable(app.parts);
                 const output = table.map((row) => row.join('\t')).join('\n');
                 downloadText(output, 'deployment.tsv');
@@ -17500,7 +17549,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const offset = parameters[0].split(/\s*,\s*/).map((v) => Number(v));
                 if (offset.length !== 3) {
                     const start = offset.length;
@@ -17533,7 +17582,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const [angle, ...axis] = parameters[0].split(/\s*,\s*/).map((v) => Number(v));
                 if (axis.length !== 3) {
                     const start = axis.length;
@@ -17567,7 +17616,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const colour = parameters[0].split(/\s*,\s*/).map((v) => Number(v));
                 if (colour.length !== 3) {
                     const start = colour.length;
@@ -17600,7 +17649,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const reflectivity = parameters[0].split(/\s*,\s*/).map((v) => Number(v));
                 if (reflectivity.length !== 3) {
                     const start = reflectivity.length;
@@ -17633,7 +17682,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const roughness = Number(parameters[0]);
                 const selected = [...app.selected];
                 app.views.forEach((view) => {
@@ -17661,7 +17710,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const metallic = Number(parameters[0]);
                 const selected = [...app.selected];
                 app.views.forEach((view) => {
@@ -17689,7 +17738,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const mirror = Number(parameters[0]);
                 const selected = [...app.selected];
                 app.views.forEach((view) => {
@@ -17718,7 +17767,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 reset();
             }
         }
@@ -17742,7 +17791,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 toggleWalk();
                 canvas.focus();
             }
@@ -17766,7 +17815,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 app.view.camera.isOrthographic = true;
             }
         }
@@ -17789,7 +17838,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 app.view.camera.isOrthographic = false;
             }
         }
@@ -17812,7 +17861,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const items = app.view.items.filter((item) => app.selected.has(item._node));
                 if (items.length === 0) {
                     items.push(...app.view.items);
@@ -17840,7 +17889,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const target = parameters[0];
                 const parts = app.view.findByName(target);
 
@@ -17880,7 +17929,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const position = parameteres[0].split(/\s*,\s*/).map((str) => parseFloat(str));
                 moveCamera(position, app.view.camera.lookAt, app.view.camera.up);
             }
@@ -17904,7 +17953,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const size = parameters[0].split(/\s*,\s*/).map((str) => parseFloat(str));
                 if (size.length !== 2) {
                     size.length = 2;
@@ -17924,21 +17973,8 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class FrontView extends SetViewCommand {
             static name = 'front';
-            static fromJSON(definition) {
-                return new FrontView();
-            }
-            static fromText(text) {
-                if (text.startsWith(FrontView.name)) {
-                    const parameters = UserCommand.getParameters(text);
-                    return new FrontView(parts);
-                }
-            }
             constructor(parts) {
-                super(parts, [0, 0, 1], [0, 1, 0]);
-            }
-            description(state) {
-                const parts = state.parts.map((part) => part.name || part.at(-1)).join(', ');
-                return `Show front view of ${parts}`;
+                super(parts, [0, 0, -1], [0, 1, 0]);
             }
         }
 
@@ -17947,20 +17983,8 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class BackView extends SetViewCommand {
             static name = 'back';
-            static fromJSON(definition) {
-                return new BackView();
-            }
-            static fromText(text) {
-                if (text.startsWith(BackView.name)) {
-                    return new BackView(parts);
-                }
-            }
             constructor(parts) {
-                super(parts, [0, 0, -1], [0, 1, 0]);
-            }
-            description(state) {
-                const parts = state.parts.map((part) => part.name || part.at(-1)).join(', ');
-                return `Show back view of ${parts}`;
+                super(parts, [0, 0, 1], [0, 1, 0]);
             }
         }
 
@@ -17969,25 +17993,8 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class TopView extends SetViewCommand {
             static name = 'top';
-            static fromJSON(definition) {
-                return new TopView();
-            }
-            static fromText(text) {
-                if (text.startsWith(TopView.name)) {
-                    return new TopView(parts);
-                }
-            }
             constructor(parts) {
                 super(parts, [0, 1, 0], [0, 0, -1]);
-                if (this.parameters.length) {
-                    this.parts = this.parameters.flatMap((name) => app.allParts.find((part) => part.name === name) || []);
-                } else {
-                    this.parts = [...app.selected];
-                }
-            }
-            get description() {
-                const parts = this.parts.map((part) => part.name || part.at(-1)).join(', ');
-                return `Show top view of ${parts}`;
             }
         }
 
@@ -17996,20 +18003,8 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class BottomView extends SetViewCommand {
             static name = 'below';
-            static fromJSON(definition) {
-                return new BottomView(parts);
-            }
-            static fromText(text) {
-                if (text.startsWith(BottomView.name)) {
-                    return new BackView(parts);
-                }
-            }
             constructor(parts) {
                 super(parts, [0, -1, 0], [0, 0, -1]);
-            }
-            description(state) {
-                const parts = state.parts.map((part) => part.name || part.at(-1)).join(', ');
-                return `Show below view of ${parts}`;
             }
         }
 
@@ -18018,20 +18013,8 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class LeftView extends SetViewCommand {
             static name = 'left';
-            static fromJSON(definition) {
-                return new LeftView();
-            }
-            static fromText(text) {
-                if (text.startsWith(LeftView.name)) {
-                    return new LeftView(parts);
-                }
-            }
             constructor(parts) {
                 super(parts, [-1, 0, 0], [0, 1, 0]);
-            }
-            description(state) {
-                const parts = state.parts.map((part) => part.name || part.at(-1)).join(', ');
-                return `Show left view of ${parts}`;
             }
         }
 
@@ -18040,21 +18023,8 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class RightView extends SetViewCommand {
             static name = 'right';
-            static fromJSON(definition) {
-                return new RightView(parts);
-            }
-            static fromText(text) {
-                if (text.startsWith(RightView.name)) {
-                    const parameters = UserCommand.getParameters(text);
-                    return new BackView(parts);
-                }
-            }
             constructor(parts) {
                 super(parts, [1, 0, 0], [0, 1, 0]);
-            }
-            description(state) {
-                const parts = state.parts.map((part) => part.name || part.at(-1)).join(', ');
-                return `Show right view of ${parts}`;
             }
         }
 
@@ -18063,20 +18033,41 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class HideParts extends UserCommand {
             static name = 'hide';
+            static inputs = [
+                {
+                    name: 'Parts',
+                    type: 'List of Parts',
+                }
+            ];
             static fromJSON(definition) {
-                return new HideParts();
+                return new HideParts(definition.parts);
             }
-            static fromText(text) {
-                if (text.startsWith(HideParts.name)) {
-                    const action = new HideParts();
-                    action.text = text;
-                    return action;
+            static fromParameters(parts) {
+                if (parts.length) {
+                    return new this(parts);
                 }
             }
-            constructor(text) {
+            constructor(parts) {
                 super();
+                this.details = [`Hide parts`];
+                this.parts = parts;
             }
-            action(parameters) { hideSelected(event); }
+            async resolve() {
+                this.parts = await Promise.all(this.parts.map(async (part) => await findPart(part)));
+            }
+            toJSON() {
+                return {
+                    action: this.constructor.name,
+                    time: this.time.getTime(),
+                    parts: this.parts.map((part) => part.path().map((part) => part.name)),
+                }
+            }
+            run() {
+                this.parts.forEach((part) => part.hidden = true);
+            }
+            undo() {
+                this.parts.forEach((part) => part.hidden = false);
+            }
         }
 
         /**
@@ -18097,100 +18088,83 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) { selectParent(event); }
+            run() {
+                selectParent(event);
+            }
         }
 
         /**
          *
          **/
-        class SaveState extends UserCommand {
+        class SaveState extends ParameterlessCommand {
             static name = 'save';
-            static fromJSON(definition) {
-                return new SaveState();
-            }
-            static fromText(text) {
-                if (text.startsWith(SaveState.name)) {
-                    const action = new SaveState();
-                    action.text = text;
-                    return action;
-                }
-            }
-            constructor(text) {
+            constructor() {
                 super();
+                this.details = `Save the current state`;
             }
-            action(parameters) { save(); }
+            run() {
+                save();
+            }
         }
 
         /**
          *
          **/
-        class Screenshot extends UserCommand {
+        class Screenshot extends ParameterlessCommand {
             static name = 'screenshot';
-            static fromJSON(definition) {
-                return new Screenshot();
-            }
-            static fromText(text) {
-                if (text.startsWith(Screenshot.name)) {
-                    const action = new Screenshot();
-                    action.text = text;
-                    return action;
-                }
-            }
-            constructor(text) {
+            constructor() {
                 super();
+                this.details = 'Grab a screenshot';
             }
-            action(parameters) {
-                app.snapshotName = parameters.join(' ');
+            run() {
+                const now = new Date();
+                const timestamp = now.toISOString().replace(/[:.]/g, '-');
+                app.snapshotName = `screenshot-${timestamp}.txt`; 
                 app.savePNG = true;
             }
         }
 
-
         /**
          *
          **/
-        class ClearSelection extends UserCommand {
+        class ClearSelection extends ParameterlessCommand {
             static name = 'none';
-            static fromJSON(definition) {
-                return new ClearSelection();
-            }
-            static fromText(text) {
-                if (text.startsWith(ClearSelection.name)) {
-                    const action = new ClearSelection();
-                    action.text = text;
-                    return action;
-                }
-            }
             constructor(text) {
                 super();
+                this.details = [`Clear selection`];
             }
-            action(parameters) {
+            run() {
+                this.selection = [...app.selected];
                 app.selected.clear();
                 app.views.forEach((view) => view.refresh());
                 app.show = null;
+            }
+            undo() {
+                if (this.selection) {
+                    app.selected.clear();
+                    this.selection.forEach((part) => app.selected.push(this));
+                }
             }
         }
 
         /**
          *
          **/
-        class SelectAll extends UserCommand {
+        class SelectAll extends ParameterlessCommand {
             static name = 'all';
-            static fromJSON(definition) {
-                return new SelectAll();
-            }
-            static fromText(text) {
-                if (text.startsWith(SelectAll.name)) {
-                    const action = new SelectAll();
-                    action.text = text;
-                    return action;
-                }
-            }
             constructor(text) {
                 super();
+                this.details = [`Select all parts`];
             }
-            action(parameters) {
-                app.view.items.forEach((item) => app.selected.add(item._node));
+            run() {
+                this.selection = [...app.selected];
+                app.allParts.forEach((part) => app.selected.add(part));
+            }
+            undo() {
+                if (this.selection) {
+                    app.selected.clear();
+                    this.selection.forEach((part) => app.selected.push(this));
+                }
             }
         }
 
@@ -18199,21 +18173,27 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class AddSkybox extends UserCommand {
             static name = 'skybox';
+            static inputs = [
+                {
+                    name: 'Name',
+                    type: 'string',
+                },
+            ]
             static fromJSON(definition) {
-                return new AddSkybox();
+                return new this(definition.name);
             }
-            static fromText(text) {
-                if (text.startsWith(AddSkybox.name)) {
-                    const action = new AddSkybox();
-                    action.text = text;
-                    return action;
+            static fromParameters(name) {
+                if (name) {
+                    return new this(name);
                 }
             }
-            constructor(text) {
+            constructor(name) {
                 super();
+                this.details = `Add skybox ${name}.`;
+                this.name = name;
             }
-            action(parameters) {
-                skybox(parameters);
+            run() {
+                skybox(this.name);
             }
         }
 
@@ -18235,7 +18215,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 const part = app.view.items.find((item) => app.selected.has(item.part) && item._node?.url);
                 if (part) {
                     nodeAction(part);
@@ -18268,7 +18248,7 @@ ${vectorFixed(closest[0].local)}`;
             get description() {
                 return `move forward ${this.ammount}${this.units}`;
             }
-            action(parameters) {
+            run() {
                 const ammount = text;
             }
         }
@@ -18292,7 +18272,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(text) {
                 super();
             }
-            action(parameters) {
+            run() {
                 toggleEdit();
             }
         }
@@ -18300,47 +18280,16 @@ ${vectorFixed(closest[0].local)}`;
         /**
          *
          **/
-        class ShowActionHistory extends UserCommand {
+        class ShowActionHistory extends ParameterlessCommand {
             static name = 'show actions';
-            static desription = 'Show the action history';
-            static fromJSON(definition) {
-                return new ShowActionHistory();
-            }
-            static fromText(text) {
-                if (text.startsWith(ShowActionHistory.name)) {
-                    const action = new ShowActionHistory();
-                    action.text = text;
-                    return action;
-                }
-            }
             constructor(text) {
                 super();
+                this.details = ['Show actions'];
             }
-            action(parameters) {
+            run() {
                 showActions();
             }
-        }
-
-        /**
-         *
-         **/
-        class HideActionHistory extends UserCommand {
-            static name = 'hide actions';
-            static desription = 'Hide the action history';
-            static fromJSON(definition) {
-                return new HideActionHistory();
-            }
-            static fromText(text) {
-                if (text.startsWith(HideActionHistory.name)) {
-                    const action = new HideActionHistory();
-                    action.text = text;
-                    return action;
-                }
-            }
-            constructor(text) {
-                super();
-            }
-            action(parameters) {
+            undo() {
                 hideActions();
             }
         }
@@ -18348,27 +18297,35 @@ ${vectorFixed(closest[0].local)}`;
         /**
          *
          **/
-        class ToggleErrorReporting extends UserCommand {
-            static name = 'toggle errors';
-            static desription = 'Toggle reporting of GL errors to console';
-            static fromJSON(definition) {
-                return new ToggleErrorReporting();
-            }
-            static fromText(text) {
-                if (text.startsWith(ToggleErrorReporting.name)) {
-                    if (text.startsWith(ToggleErrorReporting.name)) {
-                        const action = new ToggleErrorReporting();
-                        action.text = text;
-                        return action;
-                    }
-                }
-            }
+        class HideActionHistory extends ParameterlessCommand {
+            static name = 'hide actions';
             constructor(text) {
                 super();
+                this.details = ['Hide actions'];
             }
-            action(parameters) {
+            run() {
+                hideActions();
+            }
+            undo() {
+                showActions();
+            }
+        }
+
+        /**
+         *
+         **/
+        class ToggleErrorReporting extends ParameterlessCommand {
+            static name = 'toggle errors';
+            constructor(text) {
+                super();
+                this.detail = ['Toggle error reporting'];
+            }
+            run() {
                 app.reportErrors = !app.reportErrors;
                 report(`Error reporting ${app.reportErrors ? 'On' : 'Off'}`)
+            }
+            undo() {
+                run();
             }
         }
 
@@ -18604,11 +18561,18 @@ ${vectorFixed(closest[0].local)}`;
                 }
 
                 userCommands.sort((a, b) => b.name.length - a.name.length);
-                const command = userCommands.find((command) => command.fromText(fullCommand));
+                let action;
+                for (const command of userCommands) {
+                    action = command.fromText(fullCommand);
+                    if (action) {
+                        break;
+                    }
+                }
 
-                if (command) {
-                    command.run();
-                } else if (commands.length === 0) {
+                if (action) {
+                    actionHistory.add(action);
+                    action.run();
+                } else {
                     const names = fullCommand.split(/\s*,\s*/);
                     const select = names.filter((name) => !name.startsWith('-')).map((name) => new RegExp(name, 'i'));
 
