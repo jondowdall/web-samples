@@ -917,7 +917,7 @@
 
     <div id="button-bar" class="button-bar">
         <button id="show-actions-button">&#9776;</button>
-        <button id="replay-actions-button">&#10227;</button>
+        <button id="replay-actions-button">&#9654;</button>
     </div>
     <div id="controls">
         <div id="source-view" class="window">
@@ -5033,9 +5033,7 @@
                 const node = document.createElement('div');
                 node.innerText = view.name;
                 node.classList.add('clickable');
-                node.addEventListener('click', (event) => {
-                    showView(part, view.name);
-                });
+                node.addEventListener('click', (event) => showView(part, view.name));
                 return node;
             }));
             const links = container.querySelector('.detail-view-links');
@@ -9463,10 +9461,13 @@
                     Room.vertices = [];
                     Room.indices = [];
                 }
+                /*
                 if (!Room.views.has(view)) {
                     Room.views.add(view);
                     view.renderQueue.push(Room);
                 }
+                    */
+                view.renderQueue.push(this);
                 this.partColour = this.node.colour ?? [0.6, 0.3, 0.8];
 
                 // A room can be defined using a path or as a length and width,
@@ -9769,6 +9770,45 @@
                 }
                 return false;
             }
+            render() {
+                const world = identityMatrix();
+                const orientation = identityMatrix();
+
+                setFixedPBRAttributes({
+                    world,
+                    orientation,
+                    emissivityColour: [0, 0, 0],
+                    reflectivity: [0.04, 0.04, 0.04],
+                });
+
+                gl.uniform1i(app.pbrShader.effects, 3);
+                gl.bindVertexArray(Room.buffers.vao);
+                const materialParameters = [0.1, 1, 0.1, 0.3];
+
+                let offset = 0;
+                // Offset is in bytes, hence multiply by 2 for shorts
+                materialParameters[1] = this.part.hidden ? 0.5 : 1;
+                gl.vertexAttrib4f(app.pbrShader.materialParameters, ...materialParameters);
+                gl.drawElements(gl.TRIANGLES, this.indexData.length, gl.UNSIGNED_SHORT, 2 * this.indexData.start);
+                offset += this.indexData.length;
+                gl.bindVertexArray(null);
+            }
+            pickerRender() {
+                const world = identityMatrix();
+
+                gl.uniformMatrix4fv(app.pickerShader.model, false, world);
+                gl.bindVertexArray(Room.buffers.vao);
+
+                let offset = 0;
+                const id = this.part.getIdBytes();
+
+                gl.uniform4fv(app.pickerShader.id, id);
+                // Offset is in bytes, hence multiply by 2 for shorts
+                gl.drawElements(gl.TRIANGLES, this.indexData.length, gl.UNSIGNED_SHORT, 2 * this.indexData.start);
+                offset += this.indexData.length;
+                gl.bindVertexArray(null);
+            }
+            /*
             static render() {
                 const world = identityMatrix();
                 const orientation = identityMatrix();
@@ -9792,10 +9832,9 @@
                     // Offset is in bytes, hence multiply by 2 for shorts
                     materialParameters[1] = room.part.hidden ? 0.5 : 1;
                     gl.vertexAttrib4f(app.pbrShader.materialParameters, ...materialParameters);
-                    gl.drawElements(gl.TRIANGLES, room.indexData.length, gl.UNSIGNED_SHORT, 2 * offset);
+                    gl.drawElements(gl.TRIANGLES, room.indexData.length, gl.UNSIGNED_SHORT, 2 * room.indexData.start);
                     offset += room.indexData.length;
                 }
-
                 gl.bindVertexArray(null);
             }
             static pickerRender() {
@@ -9810,14 +9849,14 @@
 
                     gl.uniform4fv(app.pickerShader.id, id);
                     // Offset is in bytes, hence multiply by 2 for shorts
-                    gl.drawElements(gl.TRIANGLES, room.indexData.length, gl.UNSIGNED_SHORT, 2 * offset);
+                    gl.drawElements(gl.TRIANGLES, room.indexData.length, gl.UNSIGNED_SHORT, 2 * room.indexData.start);
                     offset += room.indexData.length;
                 }
                 gl.bindVertexArray(null);
             }
-            static reset() {
-
+            reset() {
             }
+            */
         }
 
         /**
@@ -12829,6 +12868,8 @@ ${vectorFixed(closest[0].local)}`;
             }
             async resolve() {
                 this.subject = await this.subject;
+                const partName = this.subject?.name ?? '*root*';
+                this.detail = `Show ${this.viewName} view of ${partName}`;
             }
             undo() {
                 app.view = this.previous ?? app.view;
@@ -17025,7 +17066,7 @@ ${vectorFixed(closest[0].local)}`;
                     },
                     Vector3(input) {
                         const node = document.createElement('div');
-
+                        input.value = input.value || input.default || [0,0,0];
                         const values = [
                             document.createElement('input'),
                             document.createElement('input'),
@@ -17033,7 +17074,7 @@ ${vectorFixed(closest[0].local)}`;
                         ];
                         input.nodes = values.map((node, i) => {
                             node.type = 'number';
-                            node.value = input?.value[i] ?? input.default[i];
+                            node.value = input.value[i];
                             node.addEventListener('change', (event) => {
                                 input.value[i] = node.valueAsNumber;
                                 input.action(this, node.valueAsNumber);
@@ -17041,6 +17082,38 @@ ${vectorFixed(closest[0].local)}`;
                             });
                             return node;
                         });
+                        node.append(...input.nodes);
+                        return node;
+                    },
+                    Rotation(input) {
+                        const node = document.createElement('div');
+
+                        input.angle = input.angle ?? input.default.angle ?? 0;
+                        const angle = document.createElement('input');
+                        input.nodes = [angle];
+                        angle.type = 'number';
+                        angle.value = input.angle ?? input.default.angle ?? 0;
+                        angle.addEventListener('change', (event) => {
+                            input.angle = angle.valueAsNumber;
+                            this.update();
+                            actionHistory.save(actionHistory.id);
+                        });
+                        input.axis = input.axis ?? input.default.axis ?? [0, 1, 0];
+                        const values = [
+                            document.createElement('input'),
+                            document.createElement('input'),
+                            document.createElement('input'),
+                        ];
+                        input.nodes.push(...values.map((node, i) => {
+                            node.type = 'number';
+                            node.value = input.axis[i];
+                            node.addEventListener('change', (event) => {
+                                input.axis[i] = node.valueAsNumber;
+                                this.update();
+                                actionHistory.save(actionHistory.id);
+                            });
+                            return node;
+                        }));
                         node.append(...input.nodes);
                         return node;
                     },
@@ -17536,6 +17609,83 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class MoveParts extends UserCommand {
             static name = 'move';
+
+
+            static inputs = [
+                {
+                    name: 'Parts',
+                    type: 'List of Parts',
+                },
+                {
+                    name: 'Translation',
+                    type: 'Vector3',
+                    default: [0, 0, 0],
+                    action(self, value) { self.update()},
+                },
+                {
+                    name: 'Rotation',
+                    type: 'Rotation',
+                    default: {angle: 0, axis: [0, 1, 0]},
+                },
+                {
+                    name: 'Scale',
+                    type: 'Vector3',
+                    default: [1, 1, 1],
+                    action(self, value) { self.update()},
+                },
+            ];
+            static fromJSON(definition) {
+                return new HideParts(definition.parts);
+            }
+            static fromParameters(parts) {
+                if (parts.length) {
+                    return new this(parts);
+                }
+            }
+            constructor(parts) {
+                super();
+                this.details = [`Move parts`];
+                this.parts = parts;
+            }
+            update() {
+                const transform = getRotation(this.inputs[2].angle, this.inputs[2].axis);
+                transform[12] = this.inputs[1].value[0];
+                transform[13] = this.inputs[1].value[1];
+                transform[14] = this.inputs[1].value[2];
+                this.parts.forEach((part) => {
+                    const partView = app.view.parts.get(part);
+                    if (partView) {
+                        const world = multiply(transform, partView.transform);
+                        partView.shapes.forEach((shape) => shape.setWorld(world));
+                    }
+                });
+            }
+            async resolve() {
+                this.parts = await Promise.all(this.parts.map(async (part) => await findPart(part)));
+            }
+            toJSON() {
+                return {
+                    action: this.constructor.name,
+                    time: this.time.getTime(),
+                    parts: this.parts.map((part) => part.path().map((part) => part.name)),
+                }
+            }
+            run() {
+                this.parts.forEach((part) => part.hidden = true);
+                showActions();
+            }
+            undo() {
+                this.parts.forEach((part) => part.hidden = false);
+            }
+
+
+
+
+
+
+
+/*
+
             static fromJSON(definition) {
                 return new MoveParts();
             }
@@ -17550,7 +17700,7 @@ ${vectorFixed(closest[0].local)}`;
                 super();
             }
             run() {
-                const offset = parameters[0].split(/\s*,\s*/).map((v) => Number(v));
+                const offset = parameters[0].split(/\s*,\s* /).map((v) => Number(v));
                 if (offset.length !== 3) {
                     const start = offset.length;
                     offset.length = 3;
@@ -17562,6 +17712,7 @@ ${vectorFixed(closest[0].local)}`;
                     items.forEach((item) => item.move(offset));
                 });
             }
+            */
         }
 
         /**
