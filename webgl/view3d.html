@@ -2389,6 +2389,56 @@
         }
 
         /**
+         * Get view vectors
+         */
+        function quantisedViewVectors(context) {
+
+            const quantise = (vector) => {
+                const absVector = vector.map((v) => Math.abs(v));
+                if (absVector[0] > absVector[1] && absVector[0] > absVector[2]) {
+                    return [Math.sign(vector[0]), 0, 0];
+                }
+                if (absVector[1] > absVector[0] && absVector[1] > absVector[2]) {
+                    return [0, Math.sign(vector[1]), 0];
+                }
+                return [0, 0, Math.sign(vector[2])];
+            }
+
+            const viewVector = subtract(app.view.camera.lookAt, app.view.camera.position);
+            const zAxis = quantise(viewVector);
+            const xAxis = quantise(cross(zAxis, app.view.camera.up));
+            const yAxis = normalised(cross(xAxis, zAxis));
+            return { xAxis, yAxis, zAxis };
+        }
+
+
+        /**
+         * Get frame vectors
+         */
+        function referenceFrameVectors(partView) {
+            const viewVector = subtract(app.view.camera.lookAt, app.view.camera.position);
+            normalise(viewVector);
+            const absViewVector = viewVector.map((v) => Math.abs(v));
+
+            const parentTransform = partView?.parent ? [...partView.parent.transform] : identityMatrix();
+            parentTransform[12] = parentTransform[13] = parentTransform[14] = 0;
+            const transform = partView ? [...partView.transform] : identityMatrix();
+            transform[12] = transform[13] = transform[14] = 0;
+            const inverse = invert(transform);
+            const matrix = multiply(parentTransform, inverse);
+            const x = applyTransform([1, 0, 0], matrix);
+            const y = applyTransform([0, 1, 0], matrix);
+            const z = applyTransform([0, 0, 1], matrix);
+
+            if (absViewVector[0] > absViewVector[2]) {
+                return {x: z, y, z: x};
+            }
+            return {x, y, z};
+        }
+
+
+
+        /**
          * Add Light controls
          */
         function addLightControls() {
@@ -2562,7 +2612,7 @@
                     this.end();
                     return;
                 }
-                const movement = { x: 0, y: 0};
+                const movement = { x: 0, y: 0 };
                 if (canvas.requestPointerLock) {
                     if (!document.pointerLockElement) {
                         await canvas.requestPointerLock();
@@ -2574,7 +2624,7 @@
                     movement.y = event.clientY - this.last.y;
                     this.last.x = event.clientX;
                     this.last.y = event.clientY;
-                    
+
                 }
                 this.moved = true;
                 const box = canvas.getBoundingClientRect();
@@ -2911,6 +2961,43 @@
         class measureMode extends inputMode {
             constructor() {
                 super();
+            }
+        }
+
+        /**
+         * Measure the difference between two points
+         */
+        class movePartMode extends inputMode {
+            constructor(action) {
+                super();
+                this.action = action;
+            }
+            keyDown(event) {
+                const move = (direction, scale) => {
+                    const partViews = this.action.parts.flatMap((part) => app.view.parts.get(part) || []);
+                    const vec = referenceFrameVectors(partViews[0])[direction];
+                    const offset = Vector.componentMultiply(partViews[0].size, vec);
+                    Vector.scale(offset, scale);
+                    this.action.inputs[1].nodes[0].valueAsNumber += offset[0];
+                    this.action.inputs[1].nodes[1].valueAsNumber += offset[1];
+                    this.action.inputs[1].nodes[2].valueAsNumber += offset[2];
+                    add(this.action.inputs[1].value, offset);
+                    this.action.update();
+                }
+                if (event.key === 'Escape') {
+                    app.mode.pop();
+                } else if (event.key === 'ArrowUp') {
+                    move('z', -1);
+                } else if (event.key === 'ArrowDown') {
+                    move('z', 1);
+                } else if (event.key === 'ArrowLeft') {
+                    move('x', -1);
+                } else if (event.key === 'ArrowRight') {
+                    move('x', 1);
+                } else {
+                    return false;
+                }
+                return true;
             }
         }
 
@@ -3811,6 +3898,28 @@
             }
         }
 
+
+        /**
+         * Part view objects like a part to its representation in a view.
+         */
+        class PartView {
+            constructor(part, view, parent, transform, shapes=[]) {
+                this.part = part;
+                this.view = view;
+                this.parent = parent;
+                this.transform = transform;
+                this.shapes = shapes;
+                this.view = view;
+            }
+            get size() {
+                if (this._size) {
+                    return this._size;
+                }
+                this._size = this.shapes[0].size;
+                return this._size;
+            }
+        }
+
         /**
          * Manage a view
          */
@@ -3934,7 +4043,7 @@
                         multiply(transform, scale, transform);
                     }
                     multiply(transform, parent.transform, transform);
-                    const partView = { part, transform, parent, shapes: [], view: this };
+                    const partView = new PartView(part, this, parent, transform);
                     parent = partView;
                     this.parts.set(part, partView);
                     if (viewNode.shape && viewNode.shape.length > 0) {
@@ -10530,9 +10639,9 @@
          * Class used for interactive wall building.
          */
         class CreateWall {
-            constructor(parent, points=[0,0,0], height=2400, inner=50, outer=50, closed=false, offset=-1, point = [0, 0, 0]) {
+            constructor(parent, points = [0, 0, 0], height = 2400, inner = 50, outer = 50, closed = false, offset = -1, point = [0, 0, 0]) {
                 this.offsetDirection = offset;
-                
+
                 this.parent = parent;
                 this.points = points;
                 this.height = height * app.scale;
@@ -12788,7 +12897,7 @@
         /**
          *
          */
-        function reviveActions(key, value, context) {
+        function getReviver() {
             const actionTypes = {
                 setView: SetViewAction,
                 setVariable: SetVariableAction,
@@ -12796,12 +12905,14 @@
                 moveCamera: MoveCameraAction,
             };
             userCommands.forEach((userCommand) => actionTypes[userCommand.name] = userCommand);
-            if (value?.action && actionTypes[value.action]?.fromJSON) {
-                const action = actionTypes[value.action].fromJSON(value);
-                action.time = new Date(value.time);
-                return action;
+            return (key, value, context) => {
+                if (value?.action && actionTypes[value.action]?.fromJSON) {
+                    const action = actionTypes[value.action].fromJSON(value);
+                    action.time = new Date(value.time);
+                    return action;
+                }
+                return value;
             }
-            return value;
         }
 
         /**
@@ -12850,7 +12961,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor() {
                 this.time = new Date();
             }
-            async resolve() {}
+            async resolve() { }
         }
 
         /**
@@ -15210,8 +15321,103 @@ ${vectorFixed(closest[0].local)}`;
             },
             scaled(vector, scale) {
                 return vector.map((v) => v * scale);
+            },
+            componentMultiply(v1, v2) {
+                return v1.map((v, i) => v * v2[i]);
             }
         };
+
+
+        /**
+         * Sub class Float32Array to provide vector math operations.
+         */
+        class Mat4 extends Float32Array {
+            constructor(x = 0, y = 0, z = 0) {
+                // Handle internal calls (like .slice() or .map()) where a single length 
+                // or ArrayBuffer is passed instead of x, y, z coordinates.
+                if (arguments.length === 0) {
+                    super(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+                } else if (typeof x === 'number' && arguments.length <= 1) {
+                    super(x);
+                } else if (x instanceof ArrayBuffer || ArrayBuffer.isView(x) || Array.isArray(x)) {
+                    super(x);
+                } else {
+                    super([x, y, z]);
+                }
+            }
+
+            // Ensure built-in methods (like .slice()) return a Vec3 instead of a plain Float32Array
+            static get [Symbol.species]() {
+                return this;
+            }
+
+        }
+
+        /**
+         * Sub class Float32Array to provide vector math operations.
+         */
+        class Vec3 extends Float32Array {
+            constructor(x = 0, y = 0, z = 0) {
+                // Handle internal calls (like .slice() or .map()) where a single length 
+                // or ArrayBuffer is passed instead of x, y, z coordinates.
+                if (typeof x === 'number' && arguments.length <= 1) {
+                    super(x);
+                } else if (x instanceof ArrayBuffer || ArrayBuffer.isView(x) || Array.isArray(x)) {
+                    super(x);
+                } else {
+                    super([x, y, z]);
+                }
+            }
+
+            // Ensure built-in methods (like .slice()) return a Vec3 instead of a plain Float32Array
+            static get [Symbol.species]() {
+                return this;
+            }
+
+            // Convenient getters and setters
+            get x() { return this[0]; }
+            set x(v) { this[0] = v; }
+
+            get y() { return this[1]; }
+            set y(v) { this[1] = v; }
+
+            get z() { return this[2]; }
+            set z(v) { this[2] = v; }
+
+            add(other) {
+                this[0] += other[0];
+                this[1] += other[1];
+                this[2] += other[2];
+                return this; // Allows chaining: v1.add(v2).normalize()
+            }
+
+            scale(scalar) {
+                this[0] *= scalar;
+                this[1] *= scalar;
+                this[2] *= scalar;
+                return this; // Allows chaining: v1.add(v2).normalize()
+            }
+
+            get magnitude() {
+                return Math.hypot(...this);
+            }
+
+            dot(other) {
+                return this.reduce((sum, val, i) => sum + val * other[i], 0);
+            }
+
+            cross(other) {
+                return Vec3(
+                    this[1] * other[2] - this[2] * other[1],
+                    this[2] * other[0] - this[0] * other[2],
+                    this[0] * other[1] - this[1] * other[0]);
+            }
+
+            // Example vector math method (non-mutating)
+            clone() {
+                return new Vec3(this[0], this[1], this[2]);
+            }
+        }
 
         /**
          * Return matrix scaled by s to the unity matrix
@@ -15238,6 +15444,14 @@ ${vectorFixed(closest[0].local)}`;
          */
         function add(target, ...vectors) {
             vectors.forEach((vector) => vector.forEach((value, index) => target[index] += (value ?? 0)));
+            return target;
+        }
+
+        /**
+         * Return vector A minus vector B
+         */
+        function minus(target, ...vectors) {
+            vectors.forEach((vector) => vector.forEach((value, index) => target[index] -= (value ?? 0)));
             return target;
         }
 
@@ -16797,7 +17011,7 @@ ${vectorFixed(closest[0].local)}`;
             save.addEventListener('click', (event) => app.savePNG = true);
 
             addEventListener("hashchange", (event) => {
-                const source = location?.hash.replace(/^#/, '') || 'start.txt';
+                const source = location?.hash.replace(/^#/, '') || '/start.txt';
                 loadFile(source);
             });
 
@@ -16983,10 +17197,10 @@ ${vectorFixed(closest[0].local)}`;
          * Prototype for user commands.
          */
         class UserCommand extends Action {
-            constructor(inputs={}) {
+            constructor(inputs = {}) {
                 super();
                 this.inputs = this.constructor.inputs.map((input) => {
-                    const instance = { ...input};
+                    const instance = { ...input };
                     if (inputs[input.name] !== undefined) {
                         instance.value = inputs[input.name];
                     }
@@ -17066,7 +17280,7 @@ ${vectorFixed(closest[0].local)}`;
                     },
                     Vector3(input) {
                         const node = document.createElement('div');
-                        input.value = input.value || input.default || [0,0,0];
+                        input.value = input.value || input.default || [0, 0, 0];
                         const values = [
                             document.createElement('input'),
                             document.createElement('input'),
@@ -17123,14 +17337,23 @@ ${vectorFixed(closest[0].local)}`;
                     },
                     'List of Parts'(input) {
                         input.node = document.createElement('div');
-                        input.node.append(...this.parts.map((part) => {
-                            const partNode = document.createElement('div');
-                            partNode.innerText = part.name;
-                            return partNode;
+                        input.node.append(...this.parts.flatMap((part) => {
+                            if (part) {
+                                const partNode = document.createElement('div');
+                                partNode.innerText = part.name;
+                                return partNode;
+                            }
+                            return [];
                         }));
                         return input.node;
                     },
                 }[input.type].call(this, input);
+            }
+            serialiseInputs() {
+                return this.inputs.reduce((inputs, input) => {
+                    inputs[input.name] = input.value;
+                    return inputs;
+                }, {});
             }
             get title() {
                 return this.constructor.name;
@@ -17193,7 +17416,7 @@ ${vectorFixed(closest[0].local)}`;
                     return new this(parts);
                 }
             }
-            constructor(parts=[], viewDirection, up) {
+            constructor(parts = [], viewDirection, up) {
                 super();
                 this.parts = parts;
                 this.viewDirection = viewDirection;
@@ -17454,7 +17677,7 @@ ${vectorFixed(closest[0].local)}`;
                 }, {});
                 return new this(parent[0], [[0, 0, 0]], inputs);
             }
-            constructor(parent, points=[[0,0,0]], inputs) {
+            constructor(parent, points = [[0, 0, 0]], inputs) {
                 super(inputs);
                 this.parent = parent;
                 this.points = points;
@@ -17469,10 +17692,7 @@ ${vectorFixed(closest[0].local)}`;
                     text: this.text,
                     points: this.points,
                     offset: this.offset,
-                    inputs: this.inputs.reduce((inputs, input) => {
-                        inputs[input.name] = input.value;
-                        return inputs;
-                    }, {}),
+                    inputs: this.serialiseInputs(),
                 };
                 return state;
             }
@@ -17610,7 +17830,6 @@ ${vectorFixed(closest[0].local)}`;
         class MoveParts extends UserCommand {
             static name = 'move';
 
-
             static inputs = [
                 {
                     name: 'Parts',
@@ -17620,30 +17839,30 @@ ${vectorFixed(closest[0].local)}`;
                     name: 'Translation',
                     type: 'Vector3',
                     default: [0, 0, 0],
-                    action(self, value) { self.update()},
+                    action(self, value) { self.update() },
                 },
                 {
                     name: 'Rotation',
                     type: 'Rotation',
-                    default: {angle: 0, axis: [0, 1, 0]},
+                    default: { angle: 0, axis: [0, 1, 0] },
                 },
                 {
                     name: 'Scale',
                     type: 'Vector3',
                     default: [1, 1, 1],
-                    action(self, value) { self.update()},
+                    action(self, value) { self.update() },
                 },
             ];
             static fromJSON(definition) {
-                return new HideParts(definition.parts);
+                return new MoveParts(definition.parts, definition.inputs);
             }
             static fromParameters(parts) {
                 if (parts.length) {
                     return new this(parts);
                 }
             }
-            constructor(parts) {
-                super();
+            constructor(parts, inputs) {
+                super(inputs);
                 this.details = [`Move parts`];
                 this.parts = parts;
             }
@@ -17668,11 +17887,15 @@ ${vectorFixed(closest[0].local)}`;
                     action: this.constructor.name,
                     time: this.time.getTime(),
                     parts: this.parts.map((part) => part.path().map((part) => part.name)),
+                    inputs: this.serialiseInputs(),
                 }
             }
             run() {
-                this.parts.forEach((part) => part.hidden = true);
+                //this.parts.forEach((part) => part.hidden = true);
+                app.mode.push(new movePartMode(this));
+                this.update();
                 showActions();
+                canvas.focus();
             }
             undo() {
                 this.parts.forEach((part) => part.hidden = false);
@@ -17684,35 +17907,35 @@ ${vectorFixed(closest[0].local)}`;
 
 
 
-/*
-
-            static fromJSON(definition) {
-                return new MoveParts();
-            }
-            static fromText(text) {
-                if (text.startsWith(MoveParts.name)) {
-                    const action = new MoveParts();
-                    action.text = text;
-                    return action;
-                }
-            }
-            constructor(text) {
-                super();
-            }
-            run() {
-                const offset = parameters[0].split(/\s*,\s* /).map((v) => Number(v));
-                if (offset.length !== 3) {
-                    const start = offset.length;
-                    offset.length = 3;
-                    offset.fill(0, start, 3);
-                }
-                const selected = [...app.selected];
-                app.views.forEach((view) => {
-                    const items = selected.flatMap((node) => view.parts.get(node)?.shapes || []);
-                    items.forEach((item) => item.move(offset));
-                });
-            }
-            */
+            /*
+            
+                        static fromJSON(definition) {
+                            return new MoveParts();
+                        }
+                        static fromText(text) {
+                            if (text.startsWith(MoveParts.name)) {
+                                const action = new MoveParts();
+                                action.text = text;
+                                return action;
+                            }
+                        }
+                        constructor(text) {
+                            super();
+                        }
+                        run() {
+                            const offset = parameters[0].split(/\s*,\s* /).map((v) => Number(v));
+                            if (offset.length !== 3) {
+                                const start = offset.length;
+                                offset.length = 3;
+                                offset.fill(0, start, 3);
+                            }
+                            const selected = [...app.selected];
+                            app.views.forEach((view) => {
+                                const items = selected.flatMap((node) => view.parts.get(node)?.shapes || []);
+                                items.forEach((item) => item.move(offset));
+                            });
+                        }
+                        */
         }
 
         /**
@@ -18270,7 +18493,7 @@ ${vectorFixed(closest[0].local)}`;
             run() {
                 const now = new Date();
                 const timestamp = now.toISOString().replace(/[:.]/g, '-');
-                app.snapshotName = `screenshot-${timestamp}.txt`; 
+                app.snapshotName = `screenshot-${timestamp}.txt`;
                 app.savePNG = true;
             }
         }
@@ -18806,7 +19029,7 @@ ${vectorFixed(closest[0].local)}`;
             const hash = location.hash.slice(1);
 
             // Set the defailt source file
-            app.sourceFile = hash || 'start.txt';
+            app.sourceFile = hash || '/start.txt';
             const state = hash !== 'ignore-state' ? loadState() : {};
 
             if (location.protocol === 'http:') {
@@ -18822,7 +19045,7 @@ ${vectorFixed(closest[0].local)}`;
                 }
             }
 
-            actionHistory.load('action-history', reviveActions);
+            actionHistory.load('action-history', getReviver());
             const viewChange = actionHistory.content.filter((actions) => actions instanceof SetViewAction);
 
             if (viewChange.length > 0 && viewChange.at(-1).subject) {
