@@ -2426,8 +2426,6 @@
             };
         }
 
-
-
         /**
          * Add Light controls
          */
@@ -2730,7 +2728,7 @@
                 siblings.forEach((part) => {
                     const shapes = app.view.parts.get(part)?.shapes || [];
                     shapes.forEach((shape) =>
-                        shape.getSnapPoints().forEach((point) => {
+                        shape.snapPoints.forEach((point) => {
                             app.snapPoints.x.add(point[0]);
                             app.snapPoints.y.add(point[1]);
                             app.snapPoints.z.add(point[2]);
@@ -2963,13 +2961,50 @@
                 this.action = action;
             }
             keyDown(event) {
-                const move = (direction, scale) => {
+                const move = (direction, scale, snap) => {
                     const partViews = this.action.parts.flatMap((part) => app.view.parts.get(part) || []);
                     const offset = referenceFrameVector(partViews[0], direction);
-                    const line = {point: partViews[0].shapes[0].centre, direction: offset };
-                    const intersection = partViews[0].shapes[0].intersects(line);
-                    const length = Math.abs(intersection[0].t[0] - intersection[0].t[1]);
-                    Vector.scale(offset, scale * length);
+
+                    if (snap) {
+                        Vector.scale(offset, scale);
+                        const parentTransform = partViews[0]?.parent ? [...partViews[0].parent.transform] : identityMatrix();
+                        parentTransform[12] = parentTransform[13] = parentTransform[14] = 0;
+                        const worldOffset = applyTransform(offset, parentTransform);
+                        // Find the closest snap point in the direction of movement
+                        const points = partViews.flatMap((partView) => partView.shapes.flatMap((shape) => shape.snapPoints));
+                        let dist = -Infinity;
+                        const reference = points.reduce((max, point) => {
+                            const projection = dot(point, worldOffset);
+                            if (projection > dist) {
+                                dist = projection;
+                                return point;
+                            }
+                            return max;
+                        }, points[0]);
+
+                        const otherPartViews = app.view.parts.values().filter((partView) => !this.action.parts.includes(partView.part));
+                        const snapPoints = otherPartViews.flatMap((partView) => partView.shapes.flatMap((shape) => shape.snapPoints));
+                        let closestDist = Infinity;
+                        const closest = snapPoints.reduce((closest, point) => {
+                            const projection = dot(point, worldOffset);
+                            if (projection < closestDist && projection > dist) {
+                                closestDist = projection;
+                                return point;
+                            }
+                            return closest;
+                        }, null);
+                        const length = closestDist - dist;
+                        Vector.scale(offset, length);
+                        app.points = [
+                            {position: reference, colour: 'green'},
+                            {position: closest, colour: 'red'},
+                        ];
+                    } else {
+                        const line = {point: partViews[0].shapes[0].centre, direction: offset };
+                        const intersection = partViews[0].shapes[0].intersects(line);
+                        const length = Math.abs(intersection[0].t[0] - intersection[0].t[1]);
+                        Vector.scale(offset, scale * length);
+                    }
                     this.action.inputs[1].nodes[0].valueAsNumber += offset[0];
                     this.action.inputs[1].nodes[1].valueAsNumber += offset[1];
                     this.action.inputs[1].nodes[2].valueAsNumber += offset[2];
@@ -2979,13 +3014,21 @@
                 if (event.key === 'Escape') {
                     app.mode.pop();
                 } else if (event.key === 'ArrowUp') {
-                    move('z', -1);
+                    move('z', -1, event.shiftKey);
                 } else if (event.key === 'ArrowDown') {
-                    move('z', 1);
+                    move('z', 1, event.shiftKey);
                 } else if (event.key === 'ArrowLeft') {
-                    move('x', -1);
+                    move('x', -1, event.shiftKey);
                 } else if (event.key === 'ArrowRight') {
-                    move('x', 1);
+                    move('x', 1, event.shiftKey);
+                } else if (event.key === 'Shift') {
+                    const partViews = this.action.parts.flatMap((part) => app.view.parts.get(part) || []);
+                    const points = partViews.flatMap((partView) => partView.shapes.flatMap((shape) => shape.snapPoints));
+                    app.points = [...points.map((point) => ({position: point, colour: 'green'}))];
+
+                    const otherPartViews = app.view.parts.values().filter((partView) => !this.action.parts.includes(partView.part));
+                    const otherPoints = otherPartViews.flatMap((partView) => partView.shapes.flatMap((shape) => shape.snapPoints));
+                    app.points.push(...otherPoints.map((point) => ({position: point, colour: 'red'})));
                 } else {
                     return false;
                 }
@@ -3910,6 +3953,13 @@
                 this._size = this.shapes[0].size;
                 return this._size;
             }
+            get points() {
+                if (this._points) {
+                    return this._points;
+                }
+                this._points = this.shapes.flatMap((shape) => shape.snapPoints);
+                return this._points;
+            }
         }
 
         /**
@@ -4242,7 +4292,7 @@
                 gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                 this.renderQueue.forEach((item) => item.render());
 
-                if (app.points.length > 0) {
+                if (app.points.length > 0 || app.drawPoints) {
                     drawPoints();
                 }
                 if (app.vectors.length > 0) {
@@ -5063,9 +5113,10 @@
                         source.state = 'failed';
                     }
                 }));
+                app.view.update();
             }
-            //console.log(part);
-            //console.log(app.view.parts.get(part));
+            console.log(part);
+            console.log(app.view.parts.get(part));
 
             app.view.showPart(part);
 
@@ -7193,9 +7244,24 @@
                 ctx.fillStyle = point.colour || 'magenta';
                 ctx.beginPath();
                 ctx.moveTo(...projected);
-                ctx.arc(...projected, 5, 0, 2 * Math.PI);
+                ctx.arc(...projected, 3, 0, 2 * Math.PI);
                 ctx.fill();
             });
+/*
+            app.view.parts.values().forEach((partView) => {
+                if (!partView) return;
+                partView.points.forEach((point) => {
+                    const projected = toScreen(point);
+                    ctx.fillStyle = 'white';
+                    ctx.strokeStyle = 'black';
+                    ctx.beginPath();
+                    ctx.moveTo(...projected);
+                    ctx.arc(...projected, 3, 0, 2 * Math.PI);
+                    ctx.fill();
+                    ctx.stroke();
+                });
+            });
+            */
         }
 
         /**
@@ -8346,6 +8412,9 @@
                     this.world = this.transform.matrix;
                 }
             }
+            get snapPoints() {
+                return [this.centre];
+            }
             get centre() {
                 return applyTransform([0.5, 0.5, 0.5], this.world);
             }
@@ -8438,9 +8507,6 @@
                     return true;
                 }
                 return false;
-            }
-            getSnapPoints() {
-                return [];
             }
             showPoints() {
             }
@@ -8764,6 +8830,19 @@
                 this.instances = [this.instanceGroup.addInstance(part, this, `block`)];
                 this.radius = Math.hypot(...extractScale(this.world)) / 2;
                 this.show = true;
+            }
+            get snapPoints() {
+                const positions = [
+                    [0, 0, 0,],
+                    [1, 0, 0,],
+                    [0, 1, 0,],
+                    [1, 1, 0,],
+                    [0, 0, 1,],
+                    [1, 0, 1,],
+                    [0, 1, 1,],
+                    [1, 1, 1,],
+                ];
+                return positions.map((p) => applyTransform(p, this.world));
             }
             update() {
                 if (app.selected.has(this.part) && !this.part.componentView) {
@@ -9637,7 +9716,7 @@
             }
             applyTransform() {
                 const position = extractTranslation(this.world);
-                const snapPoints = this.getSnapPoints();
+                const snapPoints = this.snapPoints;
                 if (app.snapPoints) {
                     const snap = {};
                     snapPoints.forEach((point) => {
@@ -9686,7 +9765,7 @@
                 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, Room.buffers.index);
                 gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(Room.indices), gl.STATIC_DRAW);
             }
-            getSnapPoints() {
+            get snapPoints() {
                 return this.points.map((point) => applyTransform([point[0], 0, point[1]], this.world));
             }
             intersects(line, all) {
@@ -10923,6 +11002,15 @@
                 this.initialiseBuffers();
                 this.makeWalls();
                 app.view.renderQueue.push(this);
+            }
+            get snapPoints() {
+                const points = (corner) => [
+                    [corner[0][0], 0, corner[0][1]],
+                    [corner[1][0], 0, corner[1][1]],
+                    [corner[0][0], this.height, corner[0][1]],
+                    [corner[1][0], this.height, corner[1][1]]
+                ];
+                return this.corners.flatMap((corner) => points(corner)).map((point) => applyTransform(point, this.world));
             }
             reset() {
 
@@ -17883,6 +17971,7 @@ ${vectorFixed(closest[0].local)}`;
                 this.parts.forEach((part) => {
                     const partView = app.view.parts.get(part);
                     if (partView) {
+                        partView._points = undefined;
                         const world = multiply(transform, partView.transform);
                         partView.shapes.forEach((shape) => shape.setWorld(world));
                     }
