@@ -2642,7 +2642,7 @@
                     up: [...app.view.camera.up],
                 };
                 if (this.moved) {
-                    addMoveCameraAction(this.start, end);
+                    addMoveCameraAction(end);
                 }
             }
         }
@@ -2706,7 +2706,7 @@
                     up: [...app.view.camera.up],
                 };
                 if (this.moved) {
-                    addMoveCameraAction(this.start, end);
+                    addMoveCameraAction(end);
                 }
             }
         }
@@ -2851,18 +2851,26 @@
                 this.points = points;
                 const box = canvas.getBoundingClientRect();
                 this.screenPoints = this.points.map((point) => toScreen(point));
+                app.points = points.map((point) => ({ position: point, colour: 'green' }));
             }
             mouseMove(event) {
                 const box = canvas.getBoundingClientRect();
                 const x = event.clientX - box.left;
                 const y = event.clientY - box.top;
-                this.nearest = { dist: Infinity };
+                this.nearest = { dist: 8 };
                 this.screenPoints.forEach((point, i) => {
                     const d = Math.hypot(point[0] - x, point[1] - y);
                     if (d < this.nearest.dist) {
                         this.nearest.dist = d;
                         this.nearest.point = this.points[i];
                         this.nearest.index = i;
+                    }
+                });
+                app.points.forEach((point) => {
+                    if (point.position === this.nearest.point) {
+                        point.colour = 'red';
+                    } else {
+                        point.colour = 'green';
                     }
                 });
             }
@@ -2875,7 +2883,7 @@
                     up: [...app.view.camera.up],
                 };
                 if (this.moved) {
-                    addMoveCameraAction(this.start, end);
+                    addMoveCameraAction(end);
                 }
             }
         }
@@ -2947,8 +2955,47 @@
          * Measure the difference between two points
          */
         class measureMode extends inputMode {
-            constructor() {
+            constructor(action) {
                 super();
+                this.action = action;
+                const points = app.allParts.flatMap((part) => app.view.parts.get(part) || []).flatMap((partView) => partView.points);
+                setAction(pickPoint, null, points);
+            }
+            keyDown(event) {
+                if (event.key === 'Escape') {
+                    app.points = [];
+                    app.mode.pop();
+                } else {
+                    return false;
+                }
+                return true;
+            }
+            mouseDown(event) {
+                /*
+                if (app.action?.nearest) {
+                    if (app.action.nearest.dist < 8) {
+                        if (!this.action.point1) {
+                            this.action.point1 = app.action.nearest.point;
+                        } else {
+                            this.action.point2 = app.action.nearest.point;
+                            this.action.update();
+                            app.mode.pop();
+                        }
+                    }
+                }
+                    */
+            }
+            mouseUp(event) {
+                if (app.action.nearest?.dist < 8) {
+                    if (!this.action.point1) {
+                        this.action.point1 = app.action.nearest.point;
+                    } else {
+                        this.action.point2 = app.action.nearest.point;
+                        this.action.update();
+                        app.points = [];
+                        app.mode.pop();
+                    }
+                }
             }
         }
 
@@ -3390,26 +3437,21 @@
         }
 
         /**
+         * Run a user action from the keyboard.
+         */
+        function runAction(actionType, ...args) {
+            const action = new actionType(...args);
+            actionHistory.add(action);
+            action.run();            
+        }
+
+        /**
          * Measure the distance between 2 points.
          */
         function measure(event) {
-            if (app.view.closest) {
-                action.start = app.view.closest.point;
-                action.move = (event) => {
-                    const box = canvas.getBoundingClientRect();
-                    const line = getRay(event.clientX - box.left, event.clientY - box.top);
-                    const current = app.view.items.map((item) => item.closestVertex(line));
-                    current.sort((a, b) => a.distance - b.distance);
-                    app.points[1] = { position: current[0].point, colour: [1, 0.4, 0.4] };
-                    const delta = subtract(action.start, current[0].point);
-                    const distance = Math.hypot(...delta);
-                    document.getElementById('status').innerHTML =
-                        `Distance: ${distance.toFixed(2)} (${delta[0].toFixed(2)}, ${delta[1].toFixed(2)}, ${delta[2].toFixed(2)})`;
-                }
-                action.end = (event) => {
-                    action.move = closestVertex;
-                };
-            }
+            const action = new Measure();
+            actionHistory.add(action);
+            action.run();
         }
 
         /**
@@ -4526,6 +4568,16 @@
                 } else {
                     this.transform = new Transform();
                 }
+            }
+            toJSON(key) {
+                return this.path().map((part) => part.name);
+                return {
+                    name: this.name,
+                    product: this.product.name,
+                    component: this.component?.product.name,
+                    location: this.location,
+                    parts: this.parts.map((part) => part.toJSON()),
+                };
             }
             getId() {
                 return this._id;
@@ -7951,6 +8003,13 @@
          * Manage cartesian transform matrix
          */
         class Transform {
+            static create(position, rotation, scale) {
+                const transform = new Transform();
+                transform.move(position);
+                transform.multiply(rotation);
+                transform.scale(scale);
+                return transform;
+            }
             constructor(initial = identityMatrix()) {
                 this.matrix = [...initial];
             }
@@ -13227,7 +13286,7 @@ ${vectorFixed(closest[0].local)}`;
         /**
          * Add a move camera action, joining it with previous move camera if not 'complete'
          */
-        function addMoveCameraAction(start, end) {
+        function addMoveCameraAction(end) {
             if (actionHistory.content.at(-1) instanceof MoveCameraAction &&
                 !actionHistory.content.at(-1).complete) {
                 actionHistory.content.at(-1).end = end;
@@ -13236,7 +13295,7 @@ ${vectorFixed(closest[0].local)}`;
                 description.innerHTML = '';
                 description.append(...(actionHistory.content.at(-1).detail ?? ['Details...']));
             } else {
-                actionHistory.add(new MoveCameraAction(action.start, end));
+                actionHistory.add(new MoveCameraAction(app.view.camera.toJSON(), end));
             }
         }
 
@@ -13258,7 +13317,7 @@ ${vectorFixed(closest[0].local)}`;
                         lookAt: [...app.view.camera.lookAt],
                         up: [...app.view.camera.up],
                     }
-                    addMoveCameraAction(action.start, end);
+                    addMoveCameraAction(end);
                 }
             } else if (app.mode.at(-1) instanceof wallEditMode) {
                 const mouseLine = getRay(action.lastX, action.lastY);
@@ -16474,29 +16533,29 @@ ${vectorFixed(closest[0].local)}`;
             ' ': (event) => stop(event),
             a: (event) => right(-1), //showAll(event),
             A: (event) => { app.showNames = !app.showNames; showAllNames(); },
-            b: (event) => setView([0, -1, 0], [0, 0, 1]),
+            b: (event) => runAction(BottomView), //setView([0, -1, 0], [0, 0, 1]),
             c: (event) => toggleColourPicker(),
             C: (event) => { app.showCoordinate = !app.showCoordinate; },
             e: (event) => toggleEdit(event),
             E: (event) => editLine(event),
             d: (event) => right(1),
             D: (event) => { app.drawPoints = !app.drawPoints; },
-            f: (event) => setView([0, 0, -1]),
-            F: (event) => setView([0, 0, 1]),
+            f: (event) => runAction(FrontView), //setView([0, 0, -1]),
+            F: (event) => runAction(BackView), //setView([0, 0, 1]),
             g: (event) => app.view.drawGround = !app.view.drawGround,
             h: (event) => hideSelected(event),
             H: (event) => hideOthers(event),
             i: (event) => { app.solid = !app.solid; },
-            l: (event) => setView([-1, 0, 0]),
-            m: (event) => measure(event),
+            l: (event) => runAction(LeftView), //setView([-1, 0, 0]),
+            m: (event) => runAction(Measure),
             n: (event) => nextCamera(event),
             o: (event) => switchCamera(event),
             p: (event) => selectParent(event),
             P: (event) => app.view.showPoints = !app.view.showPoints,
             q: (event) => up(),
-            r: (event) => setView([1, 0, 0]),
+            r: (event) => runAction(RightView), //setView([1, 0, 0]),
             s: (event) => forward(-2),
-            t: (event) => setView([0, 1, 0], [0, 0, -1]),
+            t: (event) => runAction(TopView), //setView([0, 1, 0], [0, 0, -1]),
             u: (event) => upright(),
             v: (event) => displayVariableDialog(),
             w: (event) => forward(2),
@@ -16625,7 +16684,7 @@ ${vectorFixed(closest[0].local)}`;
                     lookAt: app.view.camera.lookAt,
                     up: app.view.camera.up,
                 };
-                addMoveCameraAction(start, end);
+                addMoveCameraAction(end);
             });
 
             /**
@@ -17304,6 +17363,13 @@ ${vectorFixed(closest[0].local)}`;
                     return instance;
                 });
             }
+            toJSON() {
+                return {
+                    action: this.constructor.name,
+                    time: this.time.getTime(),
+                    inputs: this.serialiseInputs(),
+                }
+            }
             static getParameters(text) {
                 const parameters = text.replace(this.name, '').trim();
                 if (parameters !== '') {
@@ -17319,7 +17385,9 @@ ${vectorFixed(closest[0].local)}`;
                         if (app.selected) {
                             parameters.unshift([...app.selected]);
                         } else {
-                            // ToDo handle named parts
+                            parameters.forEach(async (param, index) => {
+                                parameters[index] = await findPart(param) || param;
+                            });
                         }
                         return this.fromParameters(...parameters);
                     }
@@ -17377,7 +17445,7 @@ ${vectorFixed(closest[0].local)}`;
                     },
                     Vector3(input) {
                         const node = document.createElement('div');
-                        input.value = input.value || input.default || [0, 0, 0];
+                        input.value = input.value || [...input.default] || [0, 0, 0];
                         const values = [
                             document.createElement('input'),
                             document.createElement('input'),
@@ -17388,7 +17456,7 @@ ${vectorFixed(closest[0].local)}`;
                             node.value = input.value[i];
                             node.addEventListener('change', (event) => {
                                 input.value[i] = node.valueAsNumber;
-                                input.action(this, node.valueAsNumber);
+                                this.update();
                                 actionHistory.save(actionHistory.id);
                             });
                             return node;
@@ -17433,6 +17501,7 @@ ${vectorFixed(closest[0].local)}`;
                         return node;
                     },
                     'List of Parts'(input) {
+                        input.value = this.parts;
                         input.node = document.createElement('div');
                         input.node.append(...this.parts.flatMap((part) => {
                             if (part) {
@@ -17459,6 +17528,10 @@ ${vectorFixed(closest[0].local)}`;
                 return this.inputs.flatMap((input) => [input.name, this.makeControl(input)]);
             }
             redo() {
+                if (this.parts?.length) {
+                    app.selected.clear();
+                    this.parts.forEach((part) => app.selected.add(part));
+                }
                 this.run();
             }
         }
@@ -17809,6 +17882,164 @@ ${vectorFixed(closest[0].local)}`;
         }
 
         /**
+         * The the position of the selected parts.
+         **/
+        class SetPosition extends UserCommand {
+            static name = 'set position';
+            static inputs = [
+                {
+                    name: 'Parts',
+                    type: 'List of Parts',
+                },
+                {
+                    name: 'Position',
+                    type: 'Vector3',
+                    default: [0, 0, 0],
+                },
+            ];
+            static fromJSON(definition) {
+                return new this(definition.parts, definition.inputs);
+            }
+            static fromParameters(parts) {
+                if (parts.length) {
+                    return new this(parts);
+                }
+            }
+            constructor(parts, inputs) {
+                super(inputs);
+                this.parts = parts;
+                this.detail = [`Set position of parts`];
+            }
+            toJSON() {
+                return {
+                    action: this.constructor.name,
+                    time: this.time.getTime(),
+                    parts: this.parts.map((part) => part.path().map((part) => part.name)),
+                    inputs: this.serialiseInputs(),
+                }
+            }
+            async resolve() {
+                this.parts = await Promise.all(this.parts.map(async (part) => await findPart(part)));
+            }
+            run() {
+                this.parts.forEach((part) => {
+                    part._node.position = this.inputs[1].value;
+                    if (app.view.parts.has(part)) {
+                        const partView = app.view.parts.get(part);
+                        partView._points = undefined;
+                        partView.transform = multiply(getRotation(part.rotation.angle, part.rotation.axis), getTranslation(part.position));
+                        partView.shapes.forEach((shape) => shape.setWorld(partView.transform));
+                    } else {
+                        app.view.addPart(part);
+                    }
+                });
+            }
+            update() {
+                this.parts.forEach((part) => {
+                    part._node.position = this.inputs[1].value;
+                    if (app.view.parts.has(part)) {
+                        const partView = app.view.parts.get(part);
+                        partView._points = undefined;
+                        partView.transform[12] = part._node.position[0];
+                        partView.transform[13] = part._node.position[1];
+                        partView.transform[14] = part._node.position[2];
+                        partView.shapes.forEach((shape) => shape.setWorld(partView.transform));
+                    } else {
+                        app.view.addPart(part);
+                    }
+                });
+            }
+        }
+
+
+        /**
+         * Add a shape to the currently selected parts.
+         **/
+        class AddShape extends UserCommand {
+            constructor(parts, inputs) {
+                super(inputs);
+                this.detail = [`Add shape to parts`];
+                this.parts = parts;
+            }
+            static fromJSON(definition) {
+                return new this(definition.inputs.Parts, definition.inputs);
+            }
+            static fromParameters(parts) {
+                if (parts.length) {
+                    return new this(parts);
+                }
+            }
+            async resolve() {
+                this.parts = await Promise.all(this.parts.map(async (part) => await findPart(part)));
+            }
+        }
+
+        /**
+         * Add a block to the currently selected parts.
+         **/
+        class AddBlock extends AddShape {
+            static name = 'add block';
+            static inputs = [
+                {
+                    name: 'Parts',
+                    type: 'List of Parts',
+                },
+                {
+                    name: 'Position',
+                    type: 'Vector3',
+                    default: [0, 0, 0],
+                },
+                {
+                    name: 'Size',
+                    type: 'Vector3',
+                    default: [1, 1, 1],
+                },
+                {
+                    name: 'Rotation',
+                    type: 'Rotation',
+                    default: { angle: 0, axis: [0, 1, 0] },
+                },
+            ];
+            constructor(parts, inputs) {
+                super(parts, inputs);
+                this.detail = [`Add a block to parts`];
+            }
+            run() {
+                const node = {
+                    position: this.inputs[1].value,
+                    size: this.inputs[2].value,
+                    rotation: this.inputs[3].value,
+                    [meta]: { name: []},
+                };
+
+                this.blocks = this.parts.flatMap((part) => {
+                    const partView = app.view.parts.get(part);
+                    if (partView) {
+                        partView._points = undefined;
+                        const shape = new Block(app.view, part, node);
+                        partView.shapes.push(shape);
+                        return shape;
+                    }
+                    return [];
+                }); 
+            }
+            update() {
+                this.blocks.forEach((block) => {
+                    const rotation = getRotation(this.inputs[3].angle, this.inputs[3].axis);
+                    const transform = Transform.create(this.inputs[1].value, rotation, this.inputs[2].value);
+
+                    const partView = app.view.parts.get(block.part);
+                    if (partView) {
+                        const world = multiply(transform.matrix, partView.transform);
+                        block.setWorld(world);
+                    }
+                });
+            }
+        }
+
+
+
+        /**
          *
          **/
         class EditRoom extends UserCommand {
@@ -17870,10 +18101,12 @@ ${vectorFixed(closest[0].local)}`;
                 return 'Add a wall';
             }
             toJSON() {
-                const state = {
+                return {
+                    name: this.constructor.name,
+                    time: this.time.getTime(),
+                    points: this.points,
+                    inputs: this.serialiseInputs()
                 };
-                this.inputs.forEach((input) => state[input.name] = input.value);
-                return state;
             }
             undo() {
                 hideActions();
@@ -17882,8 +18115,6 @@ ${vectorFixed(closest[0].local)}`;
                 const action = new AddWall(definition.text);
                 action.time = new Date(definition.time);
                 action.wall.points = definition.points;
-                action.wall.closed = definition.closed;
-                action.wall.offset = definition.offset;
                 action.inputs.forEach((input) => input.value = definition[input.name]);
                 return action;
             }
@@ -17918,6 +18149,42 @@ ${vectorFixed(closest[0].local)}`;
                 downloadText(output, 'deployment.tsv');
             }
         }
+
+        class Measure extends UserCommand {
+            static name = 'measure';
+            static inputs = [];
+            static fromJSON(definition) {
+                return new Measure();
+            }
+            static fromText(text) {
+                if (text.startsWith(Measure.name)) {
+                    const action = new Measure();
+                    action.text = text;
+                    return action;
+                }
+            }
+            constructor(text) {
+                super();
+                this.text = text;
+            }
+            async run() {
+                app.mode.push(new measureMode(this));
+                showActions();
+            }
+            update() {
+                if (this.point1 && this.point2) {
+                    const offset = subtract(this.point2, this.point1);
+                    const distance = Math.hypot(...offset);
+                    const actionView = actionHistory.map.get(this);
+                    if (actionView) {
+                        const details = actionView.querySelector('.action-view-description');
+                        details.innerHTML = `Distance: ${distance.toFixed(2)} ${app.units}<br>Offset: ${offset.map((v) => v.toFixed(2)).join(', ')} ${app.units}`;
+                        details.title = `Distance: ${distance} ${app.units}\nOffset: ${offset.map((v) => v.toFixed(5)).join(', ')} ${app.units}`;
+                    }
+                }
+            }
+        }   
+
 
         // Change a node
 
@@ -18808,8 +19075,11 @@ ${vectorFixed(closest[0].local)}`;
             AddWall,
             EditRoom,
             ExportScene,
+            Measure,
             MoveParts,
             RotateParts,
+            SetPosition,
+            AddBlock,
             SetColour,
             SetReflectivity,
             SetRoughness,
@@ -18932,8 +19202,8 @@ ${vectorFixed(closest[0].local)}`;
         /**
          * Look up designator.
          */
-        async function findPart(path = []) {
-            let parts = app.parts;
+        async function findPart(path = [], root = app) {
+            let parts = root.parts;
             let part;
             while (parts && path.length > 0) {
                 const name = path.shift();
