@@ -2218,6 +2218,7 @@
                 const string = localStorage.getItem(name);
                 if (string) {
                     const data = JSON.parse(string, reviver);
+                    data.content = data.content.filter((action) => action);
                     // Resolve state data for actions as reviver function cannot be async.
                     await Promise.all(
                         data.content.map(async (action) => await action.resolve()));
@@ -2317,6 +2318,10 @@
                 if (save) {
                     this.save(this.id);
                 }
+            }
+            clear() {
+                this.content = [];
+                this.position = 0;
             }
         }
 
@@ -17423,6 +17428,18 @@ ${vectorFixed(closest[0].local)}`;
                     return node;
                 }
             },
+            file: class extends UserType {
+                control() {
+                    const node = document.createElement('input');
+                    node.type = 'file';
+                    node.accept = this.accept;
+                    node.addEventListener('change', (event) => {
+                        this.set(node.files);
+                        actionHistory.save(actionHistory.id);
+                    });
+                    return node;
+                }
+            },
             enum(...values) {
                 return class extends UserType {
                     control() {
@@ -18990,12 +19007,98 @@ ${vectorFixed(closest[0].local)}`;
          **/
         class SaveState extends ParameterlessCommand {
             static name = 'save';
+            static title = 'Save State';
             constructor() {
                 super();
-                this.details = `Save the current state`;
+                this.detail = `Save the current state`;
             }
             run() {
                 save();
+            }
+        }
+
+        /**
+         *
+         **/
+        class SaveActions extends UserCommand {
+            static name = 'save actions';
+            static title = 'Save Actions';
+            static inputs = [
+                {
+                    name: 'filename',
+                    title: 'Default filename to save to',
+                    type: UserTypes.string,
+                    default: 'actions.json',
+                }
+            ];
+            fromParameters(filename) {
+                return new this(filename);
+            }
+            constructor(filename) {
+                super();
+                if (filename) {
+                    this.filename = filename;
+                }
+                this.detail = `Save the current action sequence.`;
+            }
+            toJSON() {
+                // Empty function as we don't wate this action included in the save.
+            }
+            run() {
+                const actions = JSON.stringify(actionHistory.content, null, 2);
+                downloadText(actions, this.filename);
+            }
+        }
+
+        /**
+         *
+         **/
+        class LoadActions extends UserCommand {
+            static name = 'load actions';
+            static title = 'Load Actions'
+            static inputs = [
+                {
+                    name: 'filename',
+                    title: 'Filename',
+                    type: UserTypes.file,
+                    accept: '.json',
+                }
+            ];
+            static fromJSON(definition) {
+                return new this();
+            }
+            constructor() {
+                super();
+                this.detail = `Load actions from file.`;
+            }
+            run() {
+                // Do nothing, load file on an update based on the chosen file.
+            }
+            update(variable, files) {
+                const file = files[0]; // Get the first selected file
+                if (!file) {
+                    return;
+                }
+
+                console.log('File name:', file.name);
+                console.log('File size:', file.size, 'bytes');
+
+                // Read the file as text
+                const reader = new FileReader();
+                reader.onload = async (event) => {
+                    const content = event.target.result;
+                    const actions = JSON.parse(content, getReviver()).filter((action) => action);
+                    document.getElementById('action-history').innerHTML = '';
+                    // Resolve state data for actions as reviver function cannot be async.
+                    await Promise.all(
+                        actions.map(async (action) => await action.resolve()));
+                    
+                    actionHistory.clear();
+                    actions.filter((action) => action instanceof Action)
+                        .forEach((action) => actionHistory.add(action, false));
+                    actionHistory.position = actions.length;
+                };
+                reader.readAsText(file);
             }
         }
 
@@ -19255,6 +19358,8 @@ ${vectorFixed(closest[0].local)}`;
             HideParts,
             SelectParent,
             SaveState,
+            SaveActions,
+            LoadActions,
             Screenshot,
             ClearSelection,
             SelectAll,
