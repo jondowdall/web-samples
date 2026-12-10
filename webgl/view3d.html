@@ -1058,6 +1058,7 @@
             </div>
             <div class="button-bar">
                 <button class="notes">&#128462;</button>
+                <button class="close">&#9587;</button>
             </div>
         </div>
     </template>
@@ -4884,9 +4885,8 @@
             units: 'mm',
             scale: 1,
             get aspect() { return gl.canvas.clientWidth / gl.canvas.clientHeight; },
+            deferred: new Map(),
         };
-        //app.view.camera = app.view.cameras[0];
-        //app.view = app.views[0];
         app.viewHistory.add(app.view);
 
         /**
@@ -5149,6 +5149,12 @@
          * Display details of the given part.
          */
         async function showDetails(part) {
+            app.detailViews.entries().forEach(([part, container]) => {
+                container.classList.add('transparent');
+                container.addEventListener('transitionend', (event) => container.remove());
+                app.detailViews.delete(part);
+            });
+
             app.detail = part;
             if (part._node[meta].sources) {
                 if (part._node[meta].sources.some((source) => source.state === 'loading')) {
@@ -5180,13 +5186,15 @@
                 const template = document.getElementById('detail-view-template');
                 const container = template.content.cloneNode(true).firstElementChild;
                 app.detailViews.set(part, container);
-                container.addEventListener('click', (event) => {
+                const close = container.querySelector('.close');
+                close.addEventListener('click', (event) => {
                     container.classList.add('transparent');
                     container.addEventListener('transitionend', (event) => container.remove());
                     app.detailViews.delete(part);
                 });
                 return container;
             };
+
             const container = app.detailViews.get(part) ?? addContainer(part);
             document.body.append(container);
             container.classList.remove('transparent');
@@ -5214,6 +5222,7 @@
             pathView.innerHTML = '/';
             const path = part.path();
 
+            const location = path.flatMap((part) => part._node[meta].name[0] || []).join('-');
             path.pop();
             path.forEach((part) => {
                 const node = document.createElement('span');
@@ -5223,7 +5232,6 @@
                 pathView.append(node, '/');
             });
 
-            const location = path.flatMap((part) => part._node[meta].name[0] || []).join('-');
             const subtitle = container.querySelector('.detail-view-subtitle');
             subtitle.innerText = location;
 
@@ -5237,7 +5245,8 @@
             }
             const views = container.querySelector('.detail-view-views');
             views.innerHTML = '';
-            views.append(...(part._node.views ?? []).map((view) => {
+            const partViews = [{name: '<auto>'}, ...(part._node.views ?? [])];
+            views.append(...partViews.map((view) => {
                 const node = document.createElement('div');
                 node.innerText = view.name;
                 node.classList.add('clickable');
@@ -14782,8 +14791,16 @@ ${vectorFixed(closest[0].local)}`;
                             node[meta].sources = node[meta].sources || [];
                             node[meta].sources.push({ url: field.slice(1) });
                         } else if (field !== '') {
-                            const [obj, arg] = getTarget(field);
-                            obj[arg] = obj[arg] ?? true;
+                            // A plain field could be either a boolean value or
+                            // an 'is a' reference to another node. Defer processing
+                            // until all nodes have been processed so that name look
+                            // up can resolve if this is a node or boolean.
+                            const list = app.deferred.getOrInsert(node, []);
+                            list.push(field);
+                            /*
+                                const [obj, arg] = getTarget(field);
+                                obj[arg] = obj[arg] ?? true;
+                                */
                         }
                     }
                 }
@@ -15263,6 +15280,59 @@ ${vectorFixed(closest[0].local)}`;
         }
 
         /**
+         * Find a node within the tree specified by 'root'.
+         */
+        function findByName(name, root) {
+            const stack = [root];
+            const breadthFirst = [];
+            const lowerCaseName = name.toLowerCase();
+
+            const match = (name, nodes) => {
+                const lowerCaseName = name.toLowerCase();
+                const caseMatch = breadthFirst.find((node) => node.name === name);
+                if (caseMatch) {
+                    return caseMatch;
+                }
+                const noncaseMatch = breadthFirst.find((node) => node.name.toLowerCase() === lowerCaseName);
+                if (noncaseMatch) {
+                    return noncaseMatch;
+                }
+                const namesMatch = breadthFirst.find((node) => node[meta].name.includes(name));
+                if (namesMatch) {
+                    return namesMatch;
+                }
+                const noncaseNamesMatch = breadthFirst.find((node) => node[meta].name.map((name) => name.toLowerCase).includes(name));
+                if (noncaseNamesMatch) {
+                    return noncaseNamesMatch;
+                }
+            }
+
+            if (name.startsWith('/')) {
+                const path = name.split(/\//g);
+                const list = root[parts];
+                let item; 
+                while (list && path.length > 0) {
+                    item = match(path.shift(), list);
+                    list = item?.[parts];
+                }
+                if (item && path.length === 0) {
+                    return item;
+                }
+            }
+
+            while (stack.length) {
+                const node = stack.shift();
+                breadthFirst.push(node);
+                stack.push(...node[parts]);
+                if (node[meta].types) {
+                    stack.push(...Object.values(node[meta].types));
+                }
+            }
+            return match(name, breadthFirst);
+        }
+
+
+        /**
          * Load the objects defined in the text into the app.graph.
          */
         async function updateGraph(text, parent) {
@@ -15272,6 +15342,19 @@ ${vectorFixed(closest[0].local)}`;
 
             // Update the object graph
             await processText(text, parent?._node);
+            app.deferred.entries().forEach(([node, items]) =>
+                items.forEach((item) => {
+                    // If the item is a named element copy any undefined properties
+                    // if not assume it's a boolean value to be set true.
+                    const other = findByName(item, app.graph);
+                    if (other) {
+                        Object.entries(other).forEach(([key, value]) =>
+                            node[key] = node[key] ?? value);
+                    } else {
+                        node[item] = true;
+                    }
+            }));
+            app.deferred.clear();
 
             processControlObjects(app.graph[parts]);
             // If there are multiple roots create a singular pseudo root
