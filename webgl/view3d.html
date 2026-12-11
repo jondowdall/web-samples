@@ -4012,6 +4012,7 @@
          */
         class View {
             constructor(subject, name, camera, referencePlane = null) {
+                this.id = uuidv4();
                 this.subject = subject;
                 this.name = name;
                 this.cameras = [new Camera([0, 0, 15], [0, 0, 0], [0, 1, 0], 30, 1, 10000)];
@@ -4031,6 +4032,18 @@
                 this.tab = addViewLabel(`${subjectName}: ${name}`, () => showView(subject, name));
                 this.tab.classList.add('active-view');
             }
+
+            createConfiguration(part) {
+                const node = {
+                    position: [0, 0, 0],
+                    shape: [...(part._node.shape || [new Block(this, part, {})])],
+                };
+                this.customisation.set(part, node);
+                this.cameras = [new Camera([0, 0, 15], [0, 0, 0], [0, 1, 0], 30, 1, 10000)];
+                this.camera = this.cameras[0];
+                this.gridSize = [0, 0];
+            }
+
             async loadConfiguration(configuration) {
                 if (configuration[parts]) {
                     await Promise.all(
@@ -5094,10 +5107,10 @@
          */
         async function showView(subject, name, addAction = true) {
             app.labels = [];
+
             const view = app.views.find((view) => view.subject === subject && view.name === name);
             if (view) {
-                app.view = view;
-                app.viewHistory.add(view);
+                app.view = view.id;
             } else {
                 const view = new View(subject, name);
                 if (addAction) {
@@ -5105,19 +5118,33 @@
                 }
                 app.view = view;
                 if (subject?._node.views) {
-                    const configuration = subject._node.views.find((view) => view.name === name);
-                    if (configuration && configuration[meta].sources) {
-                        await loadContent(configuration);
-                    }
-                    if (configuration) {
-                        await view.loadConfiguration(configuration);
+                    if (name === '<auto>') {
+                        // Create a configuration for the auto view.
+                        view.createConfiguration(subject);
+                    } else {
+                        const configuration = subject._node.views.find((view) => view.name === name);
+                        if (configuration && configuration[meta].sources) {
+                            await loadContent(configuration);
+                        }
+                        if (configuration) {
+                            await view.loadConfiguration(configuration);
+                        }
                     }
                 }
                 app.views.push(view);
                 view.update();
                 app.viewHistory.add(view);
+                if (name === '<auto>') {
+                    app.selected.clear();
+                    app.selected.add(subject);
+                    setView([-0.2, 0.2, 1], [0, 1, 0]);
+                    view.createConfiguration(subject);
+                }
             }
-            history.pushState({}, '');
+            history.pushState({
+                view: app.view.id,
+            }, '');
+
             saveState();
         }
 
@@ -15280,6 +15307,46 @@ ${vectorFixed(closest[0].local)}`;
         }
 
         /**
+         * Find a node in a list of nodes using it's name(s).
+         */
+        function matchNode(name, nodes) {
+            const lowerCaseName = name.toLowerCase();
+            const caseMatch = nodes.find((node) => node.name === name);
+            if (caseMatch) {
+                return caseMatch;
+            }
+            const noncaseMatch = nodes.find((node) => node.name.toLowerCase() === lowerCaseName);
+            if (noncaseMatch) {
+                return noncaseMatch;
+            }
+            const namesMatch = nodes.find((node) => node[meta].name.includes(name));
+            if (namesMatch) {
+                return namesMatch;
+            }
+            const noncaseNamesMatch = nodes.find((node) => node[meta].name.map((name) => name.toLowerCase()).includes(name));
+            if (noncaseNamesMatch) {
+                return noncaseNamesMatch;
+            }
+        }
+
+
+        /**
+         * Get the ancestors of this node and their parts and types.
+         */
+        function getAncestors(node) {
+            const ancestors = [];
+            let parent = node[meta].parent;
+            while (parent) {
+                ancestors.push(...parent[parts]);
+                if (node[meta].types) {
+                    stack.push(...Object.values(node[meta].types));
+                }
+                parent = parent[meta].parent;
+            }
+            return ancestors;
+        }
+
+        /**
          * Find a node within the tree specified by 'root'.
          */
         function findByName(name, root) {
@@ -15287,32 +15354,12 @@ ${vectorFixed(closest[0].local)}`;
             const breadthFirst = [];
             const lowerCaseName = name.toLowerCase();
 
-            const match = (name, nodes) => {
-                const lowerCaseName = name.toLowerCase();
-                const caseMatch = breadthFirst.find((node) => node.name === name);
-                if (caseMatch) {
-                    return caseMatch;
-                }
-                const noncaseMatch = breadthFirst.find((node) => node.name.toLowerCase() === lowerCaseName);
-                if (noncaseMatch) {
-                    return noncaseMatch;
-                }
-                const namesMatch = breadthFirst.find((node) => node[meta].name.includes(name));
-                if (namesMatch) {
-                    return namesMatch;
-                }
-                const noncaseNamesMatch = breadthFirst.find((node) => node[meta].name.map((name) => name.toLowerCase).includes(name));
-                if (noncaseNamesMatch) {
-                    return noncaseNamesMatch;
-                }
-            }
-
             if (name.startsWith('/')) {
                 const path = name.split(/\//g);
                 const list = root[parts];
                 let item; 
                 while (list && path.length > 0) {
-                    item = match(path.shift(), list);
+                    item = matchNode(path.shift(), list);
                     list = item?.[parts];
                 }
                 if (item && path.length === 0) {
@@ -15328,7 +15375,7 @@ ${vectorFixed(closest[0].local)}`;
                     stack.push(...Object.values(node[meta].types));
                 }
             }
-            return match(name, breadthFirst);
+            return  matchNode(name, breadthFirst);
         }
 
 
@@ -15342,11 +15389,25 @@ ${vectorFixed(closest[0].local)}`;
 
             // Update the object graph
             await processText(text, parent?._node);
+
+            const breadthFirst = [];
+            const stack = [app.graph];
+            while (stack.length) {
+                const node = stack.shift();
+                breadthFirst.push(node);
+                stack.push(...node[parts]);
+                if (node[meta].types) {
+                    stack.push(...Object.values(node[meta].types));
+                }
+            }
+            
             app.deferred.entries().forEach(([node, items]) =>
                 items.forEach((item) => {
+                    const ancestors = getAncestors(node);
+
                     // If the item is a named element copy any undefined properties
                     // if not assume it's a boolean value to be set true.
-                    const other = findByName(item, app.graph);
+                    const other = matchNode(item, ancestors) || matchNode(item, breadthFirst);
                     if (other) {
                         Object.entries(other).forEach(([key, value]) =>
                             node[key] = node[key] ?? value);
@@ -17248,7 +17309,7 @@ ${vectorFixed(closest[0].local)}`;
             save.addEventListener('click', (event) => app.savePNG = true);
 
             addEventListener("hashchange", (event) => {
-                const source = location?.hash.replace(/^#/, '') || '/start.txt';
+                const source = location?.hash.replace(/^#/, '') || 'start.txt';
                 loadFile(source);
             });
 
@@ -19725,7 +19786,7 @@ ${vectorFixed(closest[0].local)}`;
             const hash = location.hash.slice(1);
 
             // Set the defailt source file
-            app.sourceFile = hash || '/start.txt';
+            app.sourceFile = hash || 'start.txt';
             const state = hash !== 'ignore-state' ? loadState() : {};
 
             if (location.protocol === 'http:') {
@@ -19770,16 +19831,14 @@ ${vectorFixed(closest[0].local)}`;
             report(location.protocol);
         }
 
-        onpopstate = (event) => {
+        window.addEventListener("popstate", (event) => {
             console.log('User navigated back! State:', event.state);
             if (event.state) {
-                // Add your custom logic here (e.g., closing a modal, updating view state)
-                const previousView = app.viewHistory.previous();
-                if (previousView) {
-                    app.view = previousView;
-                }
+                app.view = app.views.find((view) => view.id === event.state.view);
+//                app.selected.clear();
+//                event.state.selected.forEach((part) => app.selected.add(part));
             }
-        };
+        });
 
         window.addEventListener('load', main);
     </script>
