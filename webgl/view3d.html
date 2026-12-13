@@ -3059,7 +3059,7 @@
                     } else {
                         const line = { point: partViews[0].shapes[0].centre, direction: offset };
                         const intersection = partViews[0].shapes[0].intersects(line);
-                        const length = Math.abs(intersection[0].t[0] - intersection[0].t[1]);
+                        const length = intersection.length ? Math.abs(intersection[0].t[0] - intersection[0].t[1]) : 1000 * app.scale;
                         Vector.scale(offset, scale * length);
                     }
                     this.action.inputs.translation.set(sum(this.action.translation, offset));
@@ -4035,8 +4035,9 @@
 
             createConfiguration(part) {
                 const node = {
+                    name: part.name,
                     position: [0, 0, 0],
-                    shape: [...(part._node.shape || [new Block(this, part, {})])],
+                    shape: [...(part._node.shape || [new Block(this, part, { name: part.name })])],
                 };
                 this.customisation.set(part, node);
                 this.cameras = [new Camera([0, 0, 15], [0, 0, 0], [0, 1, 0], 30, 1, 10000)];
@@ -4074,7 +4075,7 @@
                     }
                 }
             }
-            addShape(shape, part, customisation = {}) {
+            makeShape(shape, part, customisation = {}) {
                 const shapeType = {
                     lightwave: LightWaveObject,
                     lightwaveobject: LightWaveObject,
@@ -4092,7 +4093,7 @@
                     prism: Prism,
                     lathed: Lathed,
                     polygon: Polygon,
-                }[shape.name.toLowerCase()] || [];
+                }[shape.name.toLowerCase()];
                 if (shapeType) {
                     return new shapeType(this, part, { ...shape, ...customisation });
                 }
@@ -4148,7 +4149,7 @@
                     this.parts.set(part, partView);
                     if (viewNode.shape && viewNode.shape.length > 0) {
                         //const customisation = this.customisation.get(part);
-                        const shapes = viewNode.shape.flatMap((shape) => this.addShape(shape, part)); //, customisation));
+                        const shapes = viewNode.shape.flatMap((shape) => this.makeShape(shape, part)); //, customisation));
                         partView.shapes = shapes;
                         this.items.push(...shapes);
                     }
@@ -4179,6 +4180,25 @@
                 });
                 if (descend) {
                     part.parts.forEach((part) => this.addPart(part, parent));
+                }
+            }
+            addShape(part, shape) {
+                const partView = this.parts.get(part);
+                if (partView) {
+                    const newShape = this.makeShape(shape, part);
+                    partView.shapes.push(newShape);
+                    this.items.push(newShape);
+                    return newShape;
+                } else {
+                    const path = part.path();
+                    // Check whether the part is a part of the subject of this view.
+                    if (path.includes(this.subject) || !this.subject) {
+                        const parent = path.findLast((part) => this.parts.has(part));
+                        this.addPart(part, this.parts.get(parent));
+                        return this.parts.get(part)?.shapes.at(-1);
+                    } else {
+                        console.warn(`Part ${part.name} is not part of the subject of this view.`);
+                    }
                 }
             }
             removeShapes(shapes) {
@@ -5138,7 +5158,6 @@
                     app.selected.clear();
                     app.selected.add(subject);
                     setView([-0.2, 0.2, 1], [0, 1, 0]);
-                    view.createConfiguration(subject);
                 }
             }
             history.pushState({
@@ -5272,7 +5291,7 @@
             }
             const views = container.querySelector('.detail-view-views');
             views.innerHTML = '';
-            const partViews = [{name: '<auto>'}, ...(part._node.views ?? [])];
+            const partViews = [{ name: '<auto>' }, ...(part._node.views ?? [])];
             views.append(...partViews.map((view) => {
                 const node = document.createElement('div');
                 node.innerText = view.name;
@@ -11873,7 +11892,13 @@
                 this.children = [];
                 this.texture = addTexture(part._node.texture ?? 'white');
 
-                this.getPoints(node ?? part._node);
+                node = node ?? part._node;
+                if (!node.path) {
+                    const width = node.width ?? 1;
+                    const length = node.length ?? 1;
+                    node.path = ['0 0', `h ${width}`, `v ${length}`, `h -${width}`];
+                }
+                this.getPoints(node);
                 this.initialiseBuffers();
                 this.makeSurface();
                 app.view.renderQueue.push(this);
@@ -11960,7 +11985,7 @@
                     reflectivity: this.node.reflectivity ?? [0.04, 0.04, 0.04],
                     materialParameters: [
                         this.node.roughness ?? 0.1,
-                        this.show ? this.node.opacity ?? 1 : 0.5,
+                        !this.part.hidden ? (this.part.opacity ?? 1) : 0.5,
                         this.node.metalic ?? 0.1,
                         this.node.mirror ?? 0.3,
                     ],
@@ -15357,7 +15382,7 @@ ${vectorFixed(closest[0].local)}`;
             if (name.startsWith('/')) {
                 const path = name.split(/\//g);
                 const list = root[parts];
-                let item; 
+                let item;
                 while (list && path.length > 0) {
                     item = matchNode(path.shift(), list);
                     list = item?.[parts];
@@ -15375,7 +15400,7 @@ ${vectorFixed(closest[0].local)}`;
                     stack.push(...Object.values(node[meta].types));
                 }
             }
-            return  matchNode(name, breadthFirst);
+            return matchNode(name, breadthFirst);
         }
 
 
@@ -15400,7 +15425,7 @@ ${vectorFixed(closest[0].local)}`;
                     stack.push(...Object.values(node[meta].types));
                 }
             }
-            
+
             app.deferred.entries().forEach(([node, items]) =>
                 items.forEach((item) => {
                     const ancestors = getAncestors(node);
@@ -15414,7 +15439,7 @@ ${vectorFixed(closest[0].local)}`;
                     } else {
                         node[item] = true;
                     }
-            }));
+                }));
             app.deferred.clear();
 
             processControlObjects(app.graph[parts]);
@@ -17499,7 +17524,7 @@ ${vectorFixed(closest[0].local)}`;
             constructor(target, definition) {
                 this.target = target;
                 this.attribute = definition.name;
-                this.default = definition.defaultValue;
+                this.default = definition.default;
                 this.title = definition.title;
                 this.callback = definition.callback;
             }
@@ -17553,7 +17578,7 @@ ${vectorFixed(closest[0].local)}`;
                 control() {
                     const node = document.createElement('input');
                     node.type = 'number';
-                    node.valueAsNumber = this.get() ?? input.default;
+                    node.valueAsNumber = this.get() ?? this.default;
                     node.addEventListener('change', (event) => {
                         this.set(node.valueAsNumber);
                         actionHistory.save(actionHistory.id);
@@ -17608,7 +17633,7 @@ ${vectorFixed(closest[0].local)}`;
                         node.style.display = 'flex';
                         node.style.flexDirection = 'column';
                         this.values = this.get().map((value, index) =>
-                            new type(this.get(), { name: index, defaultValue: this.default?.[index] }));
+                            new type(this.get(), { name: index, default: this.default?.[index] }));
                         node.append(...this.values.map((value) => value.control()));
 
                         const newEntry = document.createElement('input');
@@ -17630,7 +17655,7 @@ ${vectorFixed(closest[0].local)}`;
             Vector3: class extends UserType {
                 control() {
                     const node = document.createElement('div');
-                    const value = this.get() ?? [...(this.default || [0, 0, 0])];
+                    this.value = this.get() ?? [...(this.default || [0, 0, 0])];
                     const values = [
                         document.createElement('input'),
                         document.createElement('input'),
@@ -17638,10 +17663,10 @@ ${vectorFixed(closest[0].local)}`;
                     ];
                     this.nodes = values.map((node, i) => {
                         node.type = 'number';
-                        node.value = value[i];
+                        node.value = this.value[i];
                         node.addEventListener('change', (event) => {
                             this.get()[i] = node.valueAsNumber;
-                            this.target?.update(this, value);
+                            this.target?.update(this, this.value);
                             this.callback?.();
                             actionHistory.save(actionHistory.id);
                         });
@@ -17651,6 +17676,7 @@ ${vectorFixed(closest[0].local)}`;
                     return node;
                 }
                 set(value) {
+                    this.value = value;
                     this.nodes[0].valueAsNumber = value[0];
                     this.nodes[1].valueAsNumber = value[1];
                     this.nodes[2].valueAsNumber = value[2];
@@ -17882,7 +17908,14 @@ ${vectorFixed(closest[0].local)}`;
                         }
                         return this.fromParameters(...parameters);
                     }
-                    return new this([...app.selected]);
+                    return this.fromParameters([...app.selected]);
+                }
+            }
+            toJSON() {
+                return {
+                    action: this.constructor.name,
+                    time: this.time.getTime(),
+                    inputs: this.inputs,
                 }
             }
             redo() {
@@ -18260,18 +18293,18 @@ ${vectorFixed(closest[0].local)}`;
         /**
          * Add a shape to the currently selected parts.
          **/
-        class AddShape extends UserCommand {
+        class AddShape extends PartCommand {
             constructor(parts, inputs) {
                 super(inputs);
                 this.detail = [`Add shape to parts`];
                 this.parts = parts;
             }
             static fromJSON(definition) {
-                return new this(definition.inputs.Parts, definition.inputs);
+                return new this(definition.inputs.parts, definition.inputs);
             }
             static fromParameters(parts) {
                 if (parts.length) {
-                    return new this(parts);
+                    return new this(parts, { position: [0, 0, 0], rotation: { angle: 0, axis: [0, 1, 0] }, size: [1, 1, 1] });
                 }
             }
             async resolve() {
@@ -18298,10 +18331,75 @@ ${vectorFixed(closest[0].local)}`;
                     default: [0, 0, 0],
                 },
                 {
+                    name: 'rotation',
+                    title: 'Rotation',
+                    type: UserTypes.Rotation,
+                    default: { angle: 0, axis: [0, 1, 0] },
+                },
+                {
                     name: 'size',
                     title: 'Size',
                     type: UserTypes.Vector3,
                     default: [1, 1, 1],
+                },
+            ];
+            constructor(parts, inputs) {
+                super(parts, inputs);
+                this.detail = [`Add a block to parts`];
+                this.parts = parts;
+                this.position = inputs.position;
+                this.rotation = inputs.rotation;
+                this.size = inputs.size;
+            }
+            run() {
+                this.data = this.parts.map((part) => {
+                    part._node.shape = part._node.shape || [];
+                    const shape = {
+                        name: 'block',
+                        position: this.position,
+                        rotation: this.rotation,
+                        size: this.size,
+                    };
+                    if (!part._node.position) {
+                        part._node.position = [0, 0, 0];
+                    }
+                    part._node.shape.push(shape);
+                    return [part, shape, app.view.addShape(part, shape)];
+                });
+            }
+            update() {
+                const rotation = getRotation(this.rotation.angle, this.rotation.axis);
+                const transform = Transform.create(this.position, rotation, this.size);
+                this.data.forEach(([part, definition, shape]) => {
+                    definition.position = this.position;
+                    definition.rotation = this.rotation;
+                    definition.size = this.size;
+                    const partView = app.view.parts.get(part);
+                    if (partView && shape) {
+                        const world = multiply(transform.matrix, partView.transform);
+                        shape.setWorld(world);
+                    }
+                });
+            }
+        }
+
+        /**
+         * Add a rectangle to the currently selected parts.
+         **/
+        class AddRectangle extends AddShape {
+            static name = 'add rectangle';
+            static title = 'Add Rectangle';
+            static inputs = [
+                {
+                    name: 'parts',
+                    title: 'Parts',
+                    type: UserTypes.Parts,
+                },
+                {
+                    name: 'position',
+                    title: 'Position',
+                    type: UserTypes.Vector3,
+                    default: [0, 0, 0],
                 },
                 {
                     name: 'rotation',
@@ -18309,43 +18407,68 @@ ${vectorFixed(closest[0].local)}`;
                     type: UserTypes.Rotation,
                     default: { angle: 0, axis: [0, 1, 0] },
                 },
+                {
+                    name: 'width',
+                    title: 'Width',
+                    type: UserTypes.float,
+                    default: 1,
+                },
+                {
+                    name: 'length',
+                    title: 'Length',
+                    type: UserTypes.float,
+                    default: 1,
+                },
             ];
             constructor(parts, inputs) {
                 super(parts, inputs);
-                this.detail = [`Add a block to parts`];
+                this.detail = [`Add a rectangle`];
+                this.parts = parts;
+                this.position = inputs.position;
+                this.rotation = inputs.rotation;
+                this.width = inputs.width;
+                this.length = inputs.length;
             }
             run() {
-                const node = {
-                    position: this.inputs[1].value,
-                    size: this.inputs[2].value,
-                    rotation: this.inputs[3].value,
-                    [meta]: { name: [] },
-                };
-
-                this.blocks = this.parts.flatMap((part) => {
-                    const partView = app.view.parts.get(part);
-                    if (partView) {
-                        partView._points = undefined;
-                        const shape = new Block(app.view, part, node);
-                        partView.shapes.push(shape);
-                        return shape;
+                this.data = this.parts.map((part) => {
+                    part._node.shape = part._node.shape || [];
+                    const shape = {
+                        name: 'polygon',
+                        position: this.position,
+                        rotation: this.rotation,
+                        width: this.width,
+                        length: this.length,
+                    };
+                    if (!part._node.position) {
+                        part._node.position = [0, 0, 0];
                     }
-                    return [];
+                    part._node.shape.push(shape);
+                    return [part, shape, app.view.addShape(part, shape)];
                 });
             }
             update() {
-                this.blocks.forEach((block) => {
-                    const rotation = getRotation(this.inputs[3].angle, this.inputs[3].axis);
-                    const transform = Transform.create(this.inputs[1].value, rotation, this.inputs[2].value);
-
-                    const partView = app.view.parts.get(block.part);
-                    if (partView) {
+                const rotation = getRotation(this.rotation.angle, this.rotation.axis);
+                const transform = Transform.create(this.position, rotation, [this.width, this.length, this.depth]);
+                this.data.forEach(([part, definition, shape]) => {
+                    definition.position = this.position;
+                    definition.rotation = this.rotation;
+                    definition.size = [this.width, this.length, this.depth];
+                    const partView = app.view.parts.get(part);
+                    if (partView && shape) {
                         const world = multiply(transform.matrix, partView.transform);
-                        block.setWorld(world);
+                        shape.points = [
+                            [0, 0],
+                            [0, this.length],
+                            [this.width, this.length],
+                            [this.width, 0],
+                            [0, 0]];
+                        shape.makeSurface();
+                        shape.setWorld(world);
                     }
                 });
             }
         }
+
 
         /**
          *
@@ -18407,7 +18530,7 @@ ${vectorFixed(closest[0].local)}`;
                 this.inputs.forEach((input) => input.value = input.default);
             }
             get description() {
-                return 'Add a wall';
+                return 'Edit room dimensions';
             }
             toJSON() {
                 return {
@@ -18421,9 +18544,9 @@ ${vectorFixed(closest[0].local)}`;
                 hideActions();
             }
             static fromJSON(definition) {
-                const action = new AddWall(definition.text);
+                const action = new EditRoom(definition.text);
                 action.time = new Date(definition.time);
-                action.wall.points = definition.points;
+                action.room.points = definition.points;
                 action.inputs.forEach((input) => input.value = definition[input.name]);
                 return action;
             }
@@ -18517,7 +18640,7 @@ ${vectorFixed(closest[0].local)}`;
         /**
          *
          **/
-        class MoveParts extends UserCommand {
+        class MoveParts extends PartCommand {
             static name = 'move';
             static title = 'Move Parts';
             static inputs = [
@@ -18887,7 +19010,7 @@ ${vectorFixed(closest[0].local)}`;
                 return new LookAtPart(target);
             }
             constructor(target) {
-                super({lookAt: target});
+                super({ lookAt: target });
             }
             run() {
                 const partView = app.view.parts.get(this.target);
@@ -19222,7 +19345,7 @@ ${vectorFixed(closest[0].local)}`;
                     // Resolve state data for actions as reviver function cannot be async.
                     await Promise.all(
                         actions.map(async (action) => await action.resolve()));
-                    
+
                     actionHistory.clear();
                     actions.filter((action) => action instanceof Action)
                         .forEach((action) => actionHistory.add(action, false));
@@ -19466,6 +19589,7 @@ ${vectorFixed(closest[0].local)}`;
             MoveParts,
             SetPosition,
             AddBlock,
+            AddRectangle,
             SetColour,
             SetReflectivity,
             SetRoughness,
@@ -19835,8 +19959,8 @@ ${vectorFixed(closest[0].local)}`;
             console.log('User navigated back! State:', event.state);
             if (event.state) {
                 app.view = app.views.find((view) => view.id === event.state.view);
-//                app.selected.clear();
-//                event.state.selected.forEach((part) => app.selected.add(part));
+                //                app.selected.clear();
+                //                event.state.selected.forEach((part) => app.selected.add(part));
             }
         });
 
