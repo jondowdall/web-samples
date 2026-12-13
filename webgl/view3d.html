@@ -2961,6 +2961,15 @@
             constructor() {
                 super();
             }
+            keyDown(event) {
+                if (event.key === 'Escape') {
+                    app.points = [];
+                    app.mode.pop();
+                } else {
+                    return false;
+                }
+                return true;
+            }
         }
 
         /**
@@ -2971,7 +2980,44 @@
             constructor() {
                 super();
             }
+            keyDown(event) {
+                if (event.key === 'Escape') {
+                    app.points = [];
+                    app.mode.pop();
+                } else {
+                    return false;
+                }
+                return true;
+            }
+        }
 
+        /**
+         * Pick a point.
+         */
+        class pickPointMode extends inputMode {
+            constructor(action) {
+                super();
+                this.action = action;
+                const points = app.allParts.flatMap((part) => app.view.parts.get(part) || []).flatMap((partView) => partView.points);
+                setAction(pickPoint, null, points);
+            }
+            keyDown(event) {
+                if (event.key === 'Escape') {
+                    app.points = [];
+                    app.mode.pop();
+                } else {
+                    return false;
+                }
+                return true;
+            }
+            mouseDown(event) {
+            }
+            mouseUp(event) {
+                if (app.action.nearest.point) {
+                    this.action.point = app.action.nearest.point;
+                    this.action.inputs.point.set(app.action.nearest.point);
+                }
+            }
         }
 
         /**
@@ -2999,8 +3045,10 @@
                 if (app.action.nearest?.dist < 8) {
                     if (!this.action.point1) {
                         this.action.point1 = app.action.nearest.point;
+                        this.action.inputs.point1.set(app.action.nearest.point);
                     } else {
                         this.action.point2 = app.action.nearest.point;
+                        this.action.inputs.point2.set(app.action.nearest.point);
                         this.action.update();
                         app.points = [];
                         app.mode.pop();
@@ -3010,7 +3058,7 @@
         }
 
         /**
-         * Measure the difference between two points
+         * Move parts.
          */
         class movePartMode extends inputMode {
             constructor(action) {
@@ -5118,6 +5166,7 @@
          * Replay the actions then disable the replay button.
          */
         function replayActions() {
+            showActions();
             actionHistory.content.forEach((action) => action.redo());
             document.getElementById('replay-actions-button').disabled = true;
         }
@@ -11975,6 +12024,10 @@
 
                 this.pointCount = indices.length;
             }
+            get snapPoints() {
+                const positions = this.points.map((point) => [point[0], 0, point[1]]);
+                return positions.map((p) => applyTransform(p, this.world));
+            }
             render() {
                 const orientation = extractRotation(this.world);
                 setFixedPBRAttributes({
@@ -18396,18 +18449,6 @@ ${vectorFixed(closest[0].local)}`;
                     type: UserTypes.Parts,
                 },
                 {
-                    name: 'position',
-                    title: 'Position',
-                    type: UserTypes.Vector3,
-                    default: [0, 0, 0],
-                },
-                {
-                    name: 'rotation',
-                    title: 'Rotation',
-                    type: UserTypes.Rotation,
-                    default: { angle: 0, axis: [0, 1, 0] },
-                },
-                {
                     name: 'width',
                     title: 'Width',
                     type: UserTypes.float,
@@ -18418,6 +18459,18 @@ ${vectorFixed(closest[0].local)}`;
                     title: 'Length',
                     type: UserTypes.float,
                     default: 1,
+                },
+                {
+                    name: 'position',
+                    title: 'Position',
+                    type: UserTypes.Vector3,
+                    default: [0, 0, 0],
+                },
+                {
+                    name: 'rotation',
+                    title: 'Rotation',
+                    type: UserTypes.Rotation,
+                    default: { angle: 0, axis: [0, 1, 0] },
                 },
             ];
             constructor(parts, inputs) {
@@ -18447,15 +18500,13 @@ ${vectorFixed(closest[0].local)}`;
                 });
             }
             update() {
-                const rotation = getRotation(this.rotation.angle, this.rotation.axis);
-                const transform = Transform.create(this.position, rotation, [this.width, this.length, this.depth]);
                 this.data.forEach(([part, definition, shape]) => {
                     definition.position = this.position;
                     definition.rotation = this.rotation;
-                    definition.size = [this.width, this.length, this.depth];
+                    definition.width = this.width;
+                    definition.length = this.length;
                     const partView = app.view.parts.get(part);
                     if (partView && shape) {
-                        const world = multiply(transform.matrix, partView.transform);
                         shape.points = [
                             [0, 0],
                             [0, this.length],
@@ -18463,12 +18514,16 @@ ${vectorFixed(closest[0].local)}`;
                             [this.width, 0],
                             [0, 0]];
                         shape.makeSurface();
-                        shape.setWorld(world);
+                        partView._points = undefined;
+                        shape.transform.matrix = getRotation(this.rotation.angle, this.rotation.axis, partView.transform.slice(12, 15));
+                        shape.transform.matrix[12] += this.position[0];
+                        shape.transform.matrix[13] += this.position[1];
+                        shape.transform.matrix[14] += this.position[2];
+                        shape.setWorld();
                     }
                 });
             }
         }
-
 
         /**
          *
@@ -18584,6 +18639,37 @@ ${vectorFixed(closest[0].local)}`;
                 const table = await getTable(app.parts);
                 const output = table.map((row) => row.join('\t')).join('\n');
                 downloadText(output, this.name);
+            }
+        }
+
+        /**
+         * Pick a point and show its coordinates.
+         **/
+        class PickPoint extends UserCommand {
+            static name = 'pick point';
+            static title = 'Pick Point';
+            static inputs = [
+                {
+                    name: 'point',
+                    title: 'Point',
+                    type: UserTypes.Vector3,
+                },
+            ];
+            static fromJSON(definition) {
+                return new this(definition.inputs.point);
+            }
+            static fromParameters(point) {
+                return new this(point);
+            }
+            constructor(point) {
+                super();
+                this.point = point;
+                this.detail = 'Show coordinates of a point';
+            }
+            async run() {
+                app.mode.push(new pickPointMode(this));
+            }
+            update() {
             }
         }
 
@@ -18913,6 +18999,20 @@ ${vectorFixed(closest[0].local)}`;
             }
         }
         // View commands
+
+        /**
+         *
+         **/
+        class PopMode extends ParameterlessCommand {
+            static name = 'pop mode';
+            static title = 'Pop Mode';
+            detail = [];
+            run() {
+                if (app.mode.length > 2) {
+                    app.mode.pop();
+                }
+            }
+        }
 
         /**
          *
@@ -19585,6 +19685,7 @@ ${vectorFixed(closest[0].local)}`;
             AddWall,
             EditRoom,
             ExportScene,
+            PickPoint,
             Measure,
             MoveParts,
             SetPosition,
@@ -19596,6 +19697,7 @@ ${vectorFixed(closest[0].local)}`;
             SetMetallic,
             SetMirror,
             ResetView,
+            PopMode,
             EnterWalkMode,
             SetOrthographicView,
             SetPerspectiveView,
