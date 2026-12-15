@@ -1080,7 +1080,7 @@
                 <tbody id="user-variables"></tbody>
             </table>
         </div>
-        <div class="button-bar">
+        <div class="variables-button-bar">
             <button id="user-variables-dialog-cancel" class="left">Cancel</button>
             <button id="user-variables-dialog-ok" class="right">Ok</button>
         </div>
@@ -2699,7 +2699,7 @@
             }
             end(event) {
                 action.move = closestVertex;
-                app.action = app.actionStack.pop();
+                app.action = app.actionStack.length > 1 ? app.actionStack.pop() : app.actionStack[1];
                 const end = {
                     position: [...app.view.camera.position],
                     lookAt: [...app.view.camera.lookAt],
@@ -2762,7 +2762,7 @@
             }
             end(event) {
                 action.move = closestVertex;
-                app.action = app.actionStack.pop();
+                app.action = app.actionStack.length > 1 ? app.actionStack.pop() : app.actionStack[1];
                 const end = {
                     position: [...app.view.camera.position],
                     lookAt: [...app.view.camera.lookAt],
@@ -2853,7 +2853,7 @@
             }
             end(event) {
                 action.move = closestVertex;
-                app.action = app.actionStack.pop();
+                app.action = app.actionStack.length > 1 ? app.actionStack.pop() : app.actionStack[1];
             }
         }
 
@@ -2936,10 +2936,38 @@
                         point.colour = 'green';
                     }
                 });
+                if (!this.nearest.point) {
+                    const mouseLine = getRay(x, y);
+                    app.vectors.forEach((vector) => {
+                        // Convert to 2d screen vector
+                        const start = toScreen(vector.point);
+                        const end = toScreen(sum(vector.point, vector.direction));
+                        const delta = subtract(end, start);
+                        const l = Math.hypot(...delta);
+
+                        // Determine the distance in 2d to use pixel based snapping
+                        const d = Math.abs((delta[0] * (start[1] - y) - (start[0] - x) * delta[1])) / l;
+
+                        if (d < this.nearest.dist) {
+                            this.nearest.dist = d;
+                            report(d);
+                            this.nearest.point = closestPoint(vector, mouseLine);
+                        }
+                    });
+                    if (this.nearest.point) {
+                        if (app.points.length > this.points.length) {
+                            app.points[app.points.length - 1].position = this.nearest.point;
+                        } else {
+                            app.points.push({position: this.nearest.point, colour: 'blue'});
+                        }
+                    } else if (app.points.length > this.points.length) {
+                        app.points.pop();
+                    }
+                }
             }
             end(event) {
                 action.move = closestVertex;
-                app.action = app.actionStack.pop();
+                app.action = app.actionStack.length > 1 ? app.actionStack.pop() : app.actionStack[1];
                 const end = {
                     position: [...app.view.camera.position],
                     lookAt: [...app.view.camera.lookAt],
@@ -3044,6 +3072,7 @@
             keyDown(event) {
                 if (event.key === 'Escape') {
                     app.points = [];
+                    app.action = app.actionStack.length > 1 ? app.actionStack.pop() : app.actionStack[0];
                     app.mode.pop();
                 } else {
                     return false;
@@ -3090,6 +3119,7 @@
                         this.action.point2 = app.action.nearest.point;
                         this.action.inputs.point2.set(app.action.nearest.point);
                         this.action.update();
+                        app.action = app.actionStack.length > 1 ? app.actionStack.pop() : app.actionStack[1];
                         app.points = [];
                         app.mode.pop();
                     }
@@ -4492,7 +4522,7 @@
                 if (app.points.length > 0 || app.drawPoints) {
                     drawPoints();
                 }
-                if (app.vectors.length > 0) {
+                if (app.vectors.length > 0 || app.lines.length > 0) {
                     drawVectors();
                 }
                 if (app.picked || app.labels.length > 0) {
@@ -4965,6 +4995,8 @@
             selected: new Set(),
             points: [],
             vectors: [],
+            lines: [],
+            intersections: [],
             labels: [],
             connections: [],
             text: [],
@@ -4993,6 +5025,52 @@
             deferred: new Map(),
         };
         app.viewHistory.add(app.view);
+
+        /**
+         * Add a construction line and generate any intersection points with other lines.
+         */
+        function addLine(line) {
+            // Check for duplicate lines
+            const isZeroVector = (vector) => Math.hypot(...vector) < 1e-20;
+            const parallel = app.lines.filter((existing) => isZeroVector(cross(line.direction, existing.direction)));
+            if (parallel.some((existing) => isZeroVector(cross(subtract(line.point, existing.point), line.direction)))) {
+                // line is coincident with existing line, do not add it again.
+                return;
+            }
+            line.intersections = app.lines.flatMap((existing) => {
+                    const r = subtract(line.point, existing.point);
+                    const a = dot(line.direction, line.direction); // Squared length of d1
+                    const e = dot(existing.direction, existing.direction); // Squared length of d2
+                    const f = dot(existing.direction, r);
+
+                    const b = dot(line.direction, existing.direction);
+                    const c = dot(line.direction, r);
+                    const denom = a * e - b * b;
+                    const s = (b * f - c * e) / denom;
+                    const t = (a * f - b * c) / denom;
+
+                    const closest1 = sum(line.point, Vector.scaled(line.direction, s));
+                    const closest2 = sum(existing.point, Vector.scaled(existing.direction, t));
+                    const dist = Math.hypot(...subtract(closest2, closest1));
+                    if (dist < 1e-20) {
+                        const point = Vector.scaled(sum(closest1, closest2), 0.5);
+                        existing.intersections.push(point);
+                        app.intersections.push(point);
+                        return [point];
+                    }
+                    return [];
+            });
+            app.lines.push(line);
+        }
+
+        /**
+         * Remove a construction line and any any intersection points with other lines.
+         */
+        function removeLine(line) {
+            app.lines.splice(app.lines.indexOf(line), 1);
+            app.intersections = app.intersections.filter((point) => !line.intersections.includes(point));
+        }
+
 
         /**
          * colour selection functions.
@@ -7481,6 +7559,56 @@
             });
             ctx.stroke();
             ctx.fill();
+
+
+            ctx.strokeStyle = 'magenta';
+            ctx.setLineDash([5, 10]);
+            ctx.fillStyle = 'magenta';
+            ctx.beginPath();
+            app.lines.forEach((vector) => {
+                const width = ctx.canvas.width;
+                const height = ctx.canvas.height;
+                const start = toScreen(vector.point);
+                const end = toScreen(sum(vector.point, vector.direction));
+ 
+                const delta = subtract(end, start);
+                const x1 = start[0] - delta[0] * start[1] / delta[1];
+                const y1 = start[1] - delta[1] * start[0] / delta[0];
+                const x2 = start[0] + delta[0] * (height - start[1]) / delta[1];
+                const y2 = start[1] + delta[1] * (width - start[0]) / delta[0];
+
+                if (x1 >= 0 & x1 <= width) {
+                    ctx.moveTo(x1, 0);
+                    if (x2 >= 0 & x2 <= width) {
+                        ctx.lineTo(x2, height);
+                    } else if (y1 >= 0 & y1 <= height) {
+                        ctx.lineTo(0, y1);                        
+                    } else {
+                        ctx.lineTo(width, y2);
+                    }
+                } else if (y1 >= 0 & y1 <= height) {
+                    ctx.moveTo(0, y1);                        
+                    if (x2 >= 0 & x2 <= width) {
+                        ctx.lineTo(x2, height);
+                    } else {
+                        ctx.lineTo(width, y2);
+                    }
+                } else if (x2 >= 0 & x2 <= width) {
+                    ctx.moveTo(x2, height);                        
+                    ctx.lineTo(width, y2);                        
+                }
+            });
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            ctx.fillStyle = 'magenta';
+            ctx.beginPath();
+            app.intersections.forEach((point) => {
+                const screen = toScreen(point);
+                ctx.arc(...screen, 3, 0, 2 * Math.PI);
+            });
+            ctx.fill();
+
         }
 
         /**
@@ -12032,8 +12160,8 @@
 
                 node = node ?? part._node;
                 if (!node.path) {
-                    const width = node.width ?? 1;
-                    const length = node.length ?? 1;
+                    const width = node.width ?? node.size[0] ?? 1;
+                    const length = node.length ?? node.size.at(-1) ?? 1;
                     node.path = ['0 0', `h ${width}`, `v ${length}`, `h -${width}`];
                 }
                 this.getPoints(node);
@@ -13396,7 +13524,7 @@ ${vectorFixed(closest[0].local)}`;
                 variable.value = definition.value;
                 variable.prior = definition.prior;
                 if (variable) {
-                    const action = SetVariableAction(variable);
+                    const action = new SetVariableAction(variable);
                     action.time = new Date(definition.time);
                     return action;
                 }
@@ -16295,6 +16423,21 @@ ${vectorFixed(closest[0].local)}`;
         }
 
         /**
+         * Return the point on line 1 that is closest to line 2.
+         */
+        function closestPoint(line1, line2) {
+            const r = subtract(line1.point, line2.point);
+            const a = dot(line1.direction, line1.direction);
+            const b = dot(line1.direction, line2.direction);
+            const c = dot(line2.direction, line2.direction);
+            const d = dot(line1.direction, r);
+            const e = dot(line2.direction, r);
+            const s = (b * e - c * d) / (a * c - b * b);
+            return sum(line1.point, Vector.scaled(line1.direction, s));
+        }
+
+
+        /**
          * Intersection of two lines.
          */
         function lineIntersection(line1, line2) {
@@ -18823,7 +18966,7 @@ ${vectorFixed(closest[0].local)}`;
                 }
             ];
             static fromJSON(definition) {
-                return new Measure(definition['Point 1'], definition['Point 2']);
+                return new Measure(definition.inputs.point1, definition.inputs.point2);
             }
             static fromParameters(point1, point2) {
                 return new Measure(point1, point2);
@@ -18847,6 +18990,56 @@ ${vectorFixed(closest[0].local)}`;
                         details.innerHTML = `Distance: ${distance.toFixed(2)} ${app.units}<br>Offset: ${offset.map((v) => v.toFixed(2)).join(', ')} ${app.units}`;
                         details.title = `Distance: ${distance} ${app.units}\nOffset: ${offset.map((v) => v.toFixed(5)).join(', ')} ${app.units}`;
                     }
+                }
+            }
+        }
+
+        /**
+         * Measure the distance between 2 points.
+         **/
+        class AddConstruction extends UserCommand {
+            static name = 'construction line';
+            static title = 'Construction Lines';
+            static inputs = [
+                {
+                    name: 'point',
+                    title: 'Point',
+                    type: UserTypes.Vector3,
+                },
+                {
+                    name: 'direction',
+                    title: 'Direction',
+                    type: UserTypes.Vector3,
+                }
+            ];
+            static fromJSON(definition) {
+                return new this(definition.inputs.point, definition.inputs.direction);
+            }
+            static fromParameters(point, direction) {
+                return new this(point, direction);
+            }
+            constructor(point, direction) {
+                super();
+                this.point = point ?? [0, 0, 0];
+                this.direction = direction ?? [1, 0, 0];
+            }
+            async run() {
+                this.line = {point: this.point, direction: this.direction};
+                if (this.point && this.direction) {
+                    addLine(this.line);
+                }
+            }
+            update() {
+                this.line.point = this.point;
+                this.direction = this.direction;
+                if (!app.lines.includes(this.line)) {
+                    if (this.point && this.direction) {
+                        addLine(this.line);
+                    }
+                } else {
+                    // Force recalculation of intersection points.
+                    removeLine(this.line);
+                    addLine(this.line);
                 }
             }
         }
@@ -18880,7 +19073,7 @@ ${vectorFixed(closest[0].local)}`;
                 },
                 {
                     name: 'frame',
-                    title: 'Reference Frame',
+                    title: 'Reference',
                     type: UserTypes.enum('Parent', 'World', 'Local'),
                     default: [1, 1, 1],
                 },
@@ -19859,6 +20052,7 @@ ${vectorFixed(closest[0].local)}`;
             ExportScene,
             PickPoint,
             Measure,
+            AddConstruction,
             MoveParts,
             SetPosition,
             AddBlock,
