@@ -29,7 +29,7 @@
 <body>
     <div id="controls">
         <span>Efficiency</span><input type="range" id="efficiency" min="0" max="1" step="0.1" value="0.5" />
-        <span>Wavelength</span><input type="range" id="wavelength" min="0" max="1" step="0.01" value="0.1" />
+        <span>Wavelength</span><input type="range" id="wavelength" min="0.01" max="1" step="0.01" value="0.1" />
         <span>Decay</span><input type="range" id="decay" min="1" max="100" step="1" value="10" />
         <span>Count</span><input type="range" id="count" min="1" max="10" step="1" value="2" />
     </div>
@@ -50,7 +50,7 @@
         uniform mat4 uProjectionMatrix;
         uniform float uDelta;
 
-        out highp vec3 position;
+        out highp vec4 position;
         out highp vec4 vColor;
         out highp vec3 vLighting;
         out highp vec2 vTextureCoord;
@@ -61,10 +61,10 @@
             float az = aVertexPosition.z / d;
             d = 1.0 / (2.0 * d * d + 1.0);
             gl_Position = aVertexPosition;
-                    //gl_Position.y = gl_Position.y + 0.3 * sin(uDelta + 20.0 * d) * d;
+            //gl_Position.y = gl_Position.y + 0.3 * sin(uDelta + 20.0 * d) * d;
             gl_Position = uProjectionMatrix * uModelViewMatrix * gl_Position;
             vColor = vec4(1.0, 1.0, 1.0, 1.0);/*aVertexColour*/
-            position = gl_position;
+            position = gl_Position;
 
             highp vec3 normal = aVertexNormal;
 
@@ -87,7 +87,7 @@
     #version 300 es
 
       precision highp float;
-      in highp vec3 position;
+      in highp vec4 position;
       in highp vec2 vTextureCoord;
       in highp vec4 vColor;
       in highp vec3 vLighting;
@@ -95,6 +95,7 @@
       uniform float efficiency;
       uniform float wavelength;
       uniform float decay;
+      uniform float uDelta;
 
       uniform int count;
 
@@ -127,38 +128,47 @@
           return vec3(1.0, 0.0, 1.0);
       }
 
-      vec3 radiated(vec3 position, vec3 element) {
-          vec3 field = vec3(0.0, cos(element.x * 2.0 * PI / wavelength),
-              sin(element.x * 2.0 * PI / wavelength)) / (element.x * decay);
-          float magnitude = efficiency * length(field);
-          float phase = atan(field.y, field.z) + PI;
+      vec3 radiated(vec3 pos, vec3 element) {
+          float wave = 2.0 * PI / wavelength;
+          float magnitude = efficiency;// / (fabs(element.x) * decay);
+          float phase = uDelta + element.x * wave + PI;
 
-          vec2 offset = position - element;
-          vec3 direction = normalize(vec3(offset, 0.0));
+          vec3 offset = vec3(pos.xy, 0.0) - vec3(element.xy, 0.0);
+          if (pos.z < -0.5) {
+              offset = pos - vec3(element.xy, -0.5);
+          }
+          if (pos.z > 0.5) {
+              offset = pos - vec3(element.xy, 0.5);
+          }
+          vec3 direction = normalize(offset);
           vec3 up = vec3(0.0, 0.0, 1.0);
           vec3 x = cross(direction, up);
           float dist = length(offset);
-          vec3 v = magnitude * vec3(x.x * sin(phase + dist * 2.0 * PI / wavelength),
-              cos(phase + dist * 2.0 * PI / wavelength),
-              x.z * sin(phase + dist * 2.0 * PI / wavelength));
+          vec3 v = magnitude * vec3(x.x * sin(phase + dist * wave), x.y * sin(phase + dist * wave), cos(phase + dist * wave));
           return v / (dist * decay);
       }
 
       void main() {
+          vec3 ndc = position.xyz / position.w;
+          float wave = 2.0 * PI / wavelength;
           //vec3 field = vec3(0.0, 0.0, 0.0);
-          vec3 field = vec3(0.0, cos(position.x * 2.0 * PI / wavelength), sin(position.x * 2.0 * PI / wavelength)) / (position.x * decay);
+          vec3 field = vec3(0.0, cos(uDelta + ndc.x * wave), sin(uDelta + ndc.x * wave));// / (fabs(ndc.x * 1000) * decay);
 
+          float gap = count == 1 ? 0.5 : 1.0 / float(count - 1);
           for(int antenna = 0; antenna < count; ++antenna) {
-            field = field + radiated(position, vec2(0.5, 0.3 + 0.4 * float(antenna) / float(count - 1), 0.0));
+            field = field + radiated(ndc, vec3(0.0, -0.3 + 0.6 * float(antenna) * gap, 0.0));
           }
 
-          vec3 colour = hslToRgb(length(field * 1.0), 0.9, 0.8);
-          //vec3 colour = hslToRgb(position.x, 0.9, 0.8);
+          vec3 colour = hslToRgb(length(field), 0.9, 0.8);
+          //vec3 colour = hslToRgb(abs(field.z), 0.9, 0.8);
+          //vec3 colour = hslToRgb(ndc.x, 0.9, 0.8);
 
           //fragmentColour = vec4(colour * vLighting, 1.0);
           fragmentColour = vec4(colour, 1.0);
       }
     </script>
+
+
     <script>
         const quaternion = {
             create: function (axis, angle) {
@@ -393,15 +403,12 @@
                     efficiency: gl.getUniformLocation(shaderProgram, 'efficiency'),
                     wavelength: gl.getUniformLocation(shaderProgram, 'wavelength'),
                     decay: gl.getUniformLocation(shaderProgram, 'decay'),
-                    count: gl.getUniformLocation(shaderProgram, 'count')
+                    count: gl.getUniformLocation(shaderProgram, 'count'),
+                    delta: gl.getUniformLocation(shaderProgram, 'uDelta'),
                 }
             }
 
             const buffers = initBuffers(gl)
-            // Load texture
-            const texture = initTexture(gl)
-
-            //const video = setupVideo('Firefox.mp4')
 
             var then = 0
 
@@ -410,146 +417,12 @@
                 const deltaTime = now - then
                 then = now
 
-                if (copyVideo) {
-                    updateTexture(gl, texture, video);
-                }
-
-                drawScene(gl, programInfo, buffers, texture, deltaTime)
+                drawScene(gl, programInfo, buffers, deltaTime)
 
                 requestAnimationFrame(render)
             }
 
             requestAnimationFrame(render)
-        }
-
-        // will set to true when video can be copied to texture
-        var copyVideo = false;
-
-        function setupVideo(url) {
-            const video = document.createElement('video');
-
-            var playing = false;
-            var timeupdate = false;
-
-            video.autoplay = true;
-            video.muted = true;
-            video.loop = true;
-
-            // Waiting for these 2 events ensures
-            // there is data in the video
-
-            video.addEventListener('playing', function () {
-                playing = true;
-                checkReady();
-            }, true);
-
-            video.addEventListener('timeupdate', function () {
-                timeupdate = true;
-                checkReady();
-            }, true);
-
-            video.src = url;
-            video.play();
-
-            function checkReady() {
-                if (playing && timeupdate) {
-                    copyVideo = true;
-                }
-            }
-
-            return video;
-        }
-
-        //
-        // Initialize a texture and load an image.
-        // When the image finished loading copy it into the texture.
-        //
-        function loadTexture(gl, url) {
-            const texture = gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-
-            // Because images have to be download over the internet
-            // they might take a moment until they are ready.
-            // Until then put a single pixel in the texture so we can
-            // use it immediately. When the image has finished downloading
-            // we'll update the texture with the contents of the image.
-            const level = 0;
-            const internalFormat = gl.RGBA;
-            const width = 1;
-            const height = 1;
-            const border = 0;
-            const srcFormat = gl.RGBA;
-            const srcType = gl.UNSIGNED_BYTE;
-            const pixel = new Uint8Array([0, 0, 255, 255]);  // opaque blue
-            gl.texImage2D(gl.TEXTURE_2D, level, internalFormat,
-                width, height, border, srcFormat, srcType,
-                pixel);
-
-            const image = new Image();
-            image.onload = function () {
-                gl.bindTexture(gl.TEXTURE_2D, texture);
-                gl.texImage2D(gl.TEXTURE_2D, level, internalFormat,
-                    srcFormat, srcType, image);
-
-                // WebGL1 has different requirements for power of 2 images
-                // vs non power of 2 images so check if the image is a
-                // power of 2 in both dimensions.
-                if (isPowerOf2(image.width) && isPowerOf2(image.height)) {
-                    // Yes, it's a power of 2. Generate mips.
-                    gl.generateMipmap(gl.TEXTURE_2D);
-                } else {
-                    // No, it's not a power of 2. Turn of mips and set
-                    // wrapping to clamp to edge
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-                }
-            };
-            image.src = url;
-
-            return texture;
-        }
-
-        function isPowerOf2(value) {
-            return (value & (value - 1)) == 0;
-        }
-
-        function initTexture(gl, url) {
-            const texture = gl.createTexture();
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-
-            // Because video has to be download over the internet
-            // they might take a moment until it's ready so
-            // put a single pixel in the texture so we can
-            // use it immediately.
-            const level = 0;
-            const internalFormat = gl.RGBA;
-            const width = 1;
-            const height = 1;
-            const border = 0;
-            const srcFormat = gl.RGBA;
-            const srcType = gl.UNSIGNED_BYTE;
-            const pixel = new Uint8Array([0, 0, 255, 255]);  // opaque blue
-            gl.texImage2D(gl.TEXTURE_2D, level, internalFormat,
-                width, height, border, srcFormat, srcType,
-                pixel);
-
-            // Turn off mips and set  wrapping to clamp to edge so it
-            // will work regardless of the dimensions of the video.
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-
-            return texture;
-        }
-
-        function updateTexture(gl, texture, video) {
-            const level = 0;
-            const internalFormat = gl.RGBA;
-            const srcFormat = gl.RGBA;
-            const srcType = gl.UNSIGNED_BYTE;
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.texImage2D(gl.TEXTURE_2D, level, internalFormat, srcFormat, srcType, video);
         }
 
         /**
@@ -622,7 +495,7 @@
         *
         *
         */
-        function drawScene(gl, programInfo, buffers, texture, deltaTime) {
+        function drawScene(gl, programInfo, buffers, deltaTime) {
             gl.clearColor(0.0, 0.0, 0.0, 1.0)
             gl.clearDepth(1.0)
             gl.enable(gl.DEPTH_TEST)
@@ -644,7 +517,8 @@
 
             const modelViewMatrix = mat4.create()
 
-            angle = 45;//deltaTime * 15
+            angle += deltaTime * 15;
+
 
             mat4.rotate(modelViewMatrix,
                 modelViewMatrix,
@@ -718,11 +592,6 @@
             }
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.indices);
             gl.useProgram(programInfo.program)
-            // Tell WebGL we want to affect texture unit 0
-            gl.activeTexture(gl.TEXTURE0);
-
-            // Bind the texture to texture unit 0
-            gl.bindTexture(gl.TEXTURE_2D, texture);
 
             const efficiency = document.getElementById('efficiency').valueAsNumber;
             gl.uniform1f(programInfo.uniformLocation.efficiency, efficiency);
@@ -735,6 +604,8 @@
 
             const count = document.getElementById('count').valueAsNumber;
             gl.uniform1i(programInfo.uniformLocation.count, count);
+
+            gl.uniform1f(programInfo.uniformLocation.delta, angle * Math.PI / 180);
 
             const normalMatrix = mat4.create()
             mat4.invert(modelViewMatrix, normalMatrix)

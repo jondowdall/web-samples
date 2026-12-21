@@ -1404,6 +1404,149 @@
         }
     </script>
 
+    <script type="x-shader/x-vertex" id="wireframe-vertex-shader">
+        #version 300 es
+        precision highp float;
+
+        uniform mat4 projection;
+        uniform mat4 view;
+
+        in mat4 model;
+
+        layout (location = 0) in vec3 position;
+        layout (location = 2) in vec3 coord;
+
+        in float even;
+
+        out vec3 vBarycentric;
+
+        out vec3 vPosition;
+
+        void main () {
+            vec4 worldPosition = model * vec4(position, 1.0);
+            gl_Position = projection * view * worldPosition;
+
+            vBarycentric = coord;
+            vPosition = position;
+        }
+    </script>
+
+    <script type="x-shader/x-fragment" id="wireframe-fragment-shader">
+        #version 300 es
+        precision highp float;
+
+        #define PI 3.1415926538
+
+        in vec3 vBarycentric;
+        in vec3 vPosition;
+
+        uniform float time;
+        uniform float thickness;
+        uniform float secondThickness;
+
+        uniform float dashRepeats;
+        uniform float dashLength;
+        uniform bool dashOverlap;
+        uniform bool dashEnabled;
+        uniform bool dashAnimate;
+
+        uniform bool seeThrough;
+        uniform bool insideAltColor;
+        uniform bool dualStroke;
+
+        uniform bool squeeze;
+        uniform float squeezeMin;
+        uniform float squeezeMax;
+
+        uniform vec3 stroke;
+        uniform vec3 fill;
+
+        out vec4 fragmentColour;
+
+        // This is like
+        float aastep (float threshold, float dist) {
+            float afwidth = fwidth(dist) * 0.5;
+            return smoothstep(threshold - afwidth, threshold + afwidth, dist);
+        }
+
+        // This function is not currently used, but it can be useful
+        // to achieve a fixed width wireframe regardless of z-depth
+        float computeScreenSpaceWireframe (vec3 barycentric, float lineWidth) {
+            vec3 dist = fwidth(barycentric);
+            vec3 smoothed = smoothstep(dist * ((lineWidth * 0.5) - 0.5), dist * ((lineWidth * 0.5) + 0.5), barycentric);
+            return 1.0 - min(min(smoothed.x, smoothed.y), smoothed.z);
+        }
+
+        // This function returns the fragment color for our styled wireframe effect
+        // based on the barycentric coordinates for this fragment
+        vec4 getStyledWireframe (vec3 barycentric) {
+            // this will be our signed distance for the wireframe edge
+            float d = min(min(barycentric.x, barycentric.y), barycentric.z);
+
+            // for dashed rendering, we can use this to get the 0 .. 1 value of the line length
+            float positionAlong = max(barycentric.x, barycentric.y);
+            if (barycentric.y < barycentric.x && barycentric.y < barycentric.z) {
+                positionAlong = 1.0 - positionAlong;
+            }
+
+            // the thickness of the stroke
+            float computedThickness = thickness;
+
+            // if we want to shrink the thickness toward the center of the line segment
+            if (squeeze) {
+                computedThickness *= mix(squeezeMin, squeezeMax, (1.0 - sin(positionAlong * PI)));
+            }
+
+            // if we should create a dash pattern
+            if (dashEnabled) {
+                // here we offset the stroke position depending on whether it
+                // should overlap or not
+                float offset = 1.0 / dashRepeats * dashLength / 2.0;
+                if (!dashOverlap) {
+                    offset += 1.0 / dashRepeats / 2.0;
+                }
+
+                // if we should animate the dash or not
+                if (dashAnimate) {
+                    offset += time * 0.22;
+                }
+
+                // create the repeating dash pattern
+                float pattern = fract((positionAlong + offset) * dashRepeats);
+                computedThickness *= 1.0 - aastep(dashLength, pattern);
+            }
+
+            // compute the anti-aliased stroke edge  
+            float edge = 1.0 - aastep(computedThickness, d);
+
+            // now compute the final color of the mesh
+            vec4 outColor = vec4(0.0);
+            if (seeThrough) {
+                outColor = vec4(stroke, edge);
+                if (insideAltColor && !gl_FrontFacing) {
+                    outColor.rgb = fill;
+                }
+            } else {
+                vec3 mainStroke = mix(fill, stroke, edge);
+                outColor.a = 1.0;
+                if (dualStroke) {
+                    float inner = 1.0 - aastep(secondThickness, d);
+                    vec3 wireColor = mix(fill, stroke, abs(inner - edge));
+                    outColor.rgb = wireColor;
+                } else {
+                    outColor.rgb = mainStroke;
+                }
+            }
+
+            return outColor;
+        }
+
+        void main () {
+            fragmentColour = getStyledWireframe(vBarycentric);
+            //fragmentColour = vec4(vBarycentric, 1);
+        }
+    </script>
+
     <script type="x-shader/x-vertex" id="pbr-vertex-shader">
         #version 300 es
         precision highp float;
@@ -1415,8 +1558,8 @@
         in mat3 normalMatrix;
 
         layout (location = 0) in vec3 position;
-        in vec3 normal;
-        in vec2 coord;
+        layout (location = 1) in vec3 normal;
+        layout (location = 2) in vec3 coord;
         in vec3 colour;
         in vec3 emissivityColour;
         in vec3 reflectivity;
@@ -1443,7 +1586,7 @@
             v_normal = normalMatrix * normal;
             vec2 offset = textureParameters.xy;
             vec2 scale = textureParameters.zw;
-            v_coord = offset + scale * coord;
+            v_coord = offset + scale * coord.xy;
             float up = abs(dot(vec3(0.0f, 1.0f, 0.0f), normal));
 
             vec3 x = (1.0f - up) * cross(vec3(0.0f, 1.0f, 0.0f), normal) + up * vec3(1.0f, 0.0f, 0.0f);
@@ -1633,10 +1776,10 @@
                 occ = s1 * s2 * s3 * s4;
             }
 
-            fragmentColour = vec4(lo * occ, opacity) * texture(surfaceTexture, v_coord);
+            //fragmentColour = vec4(lo * occ, opacity) * texture(surfaceTexture, v_coord);
+            fragmentColour = vec4(lo * occ, opacity);
         }
     </script>
-
 
     <script type="x-shader/x-fragment" id="pbr-clear-fragment-shader">
         #version 300 es
@@ -2501,7 +2644,7 @@
                     directional: true,
                     position: normalised([0.8, 0.4, 0.4]),
                     colour: [1, 1, 1],
-                    intensity: 10,
+                    intensity: 1,
                 },
                 {
                     name: 'Light 2',
@@ -2958,7 +3101,7 @@
                         if (app.points.length > this.points.length) {
                             app.points[app.points.length - 1].position = this.nearest.point;
                         } else {
-                            app.points.push({position: this.nearest.point, colour: 'blue'});
+                            app.points.push({ position: this.nearest.point, colour: 'blue' });
                         }
                     } else if (app.points.length > this.points.length) {
                         app.points.pop();
@@ -4070,7 +4213,7 @@
             } else if (node.svg) {
                 return SVGObject;
             } else if ((size[1] === 0 || size.length === 2 || node.ceiling) && radius > 0) {
-                return Room;
+                return Polygon;
             } else if (node.bevel) {
                 return BevelledBlock;
             } else if (node.walls && radius > 0) {
@@ -4180,7 +4323,7 @@
                 const node = {
                     name: part.name,
                     position: [0, 0, 0],
-                    shape: [...(part._node.shape ?? [{name: 'block'}])],
+                    shape: [...(part._node.shape ?? [{ name: 'block' }])],
                 };
                 this.customisation.set(part, node);
                 this.cameras = [new Camera([0, 0, 15], [0, 0, 0], [0, 1, 0], 30, 1, 10000)];
@@ -4539,6 +4682,12 @@
                 gl.uniform1i(app.pbrShader.pass, 1);
                 gl.depthMask(false);
                 this.renderQueue.forEach((item) => item.render());
+
+                gl.depthMask(true);
+                gl.useProgram(app.wireframeShader.program);
+                gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+                gl.enable(gl.BLEND);
+                this.renderQueue.forEach((item) => item.wireframeRender?.());
 
                 if (this.showPoints) {
                     this.items.forEach((item) => item.showPoints());
@@ -5038,27 +5187,27 @@
                 return;
             }
             line.intersections = app.lines.flatMap((existing) => {
-                    const r = subtract(line.point, existing.point);
-                    const a = dot(line.direction, line.direction); // Squared length of d1
-                    const e = dot(existing.direction, existing.direction); // Squared length of d2
-                    const f = dot(existing.direction, r);
+                const r = subtract(line.point, existing.point);
+                const a = dot(line.direction, line.direction); // Squared length of d1
+                const e = dot(existing.direction, existing.direction); // Squared length of d2
+                const f = dot(existing.direction, r);
 
-                    const b = dot(line.direction, existing.direction);
-                    const c = dot(line.direction, r);
-                    const denom = a * e - b * b;
-                    const s = (b * f - c * e) / denom;
-                    const t = (a * f - b * c) / denom;
+                const b = dot(line.direction, existing.direction);
+                const c = dot(line.direction, r);
+                const denom = a * e - b * b;
+                const s = (b * f - c * e) / denom;
+                const t = (a * f - b * c) / denom;
 
-                    const closest1 = sum(line.point, Vector.scaled(line.direction, s));
-                    const closest2 = sum(existing.point, Vector.scaled(existing.direction, t));
-                    const dist = Math.hypot(...subtract(closest2, closest1));
-                    if (dist < 1e-20) {
-                        const point = Vector.scaled(sum(closest1, closest2), 0.5);
-                        existing.intersections.push(point);
-                        app.intersections.push(point);
-                        return [point];
-                    }
-                    return [];
+                const closest1 = sum(line.point, Vector.scaled(line.direction, s));
+                const closest2 = sum(existing.point, Vector.scaled(existing.direction, t));
+                const dist = Math.hypot(...subtract(closest2, closest1));
+                if (dist < 1e-20) {
+                    const point = Vector.scaled(sum(closest1, closest2), 0.5);
+                    existing.intersections.push(point);
+                    app.intersections.push(point);
+                    return [point];
+                }
+                return [];
             });
             app.lines.push(line);
         }
@@ -5624,7 +5773,7 @@
                 */
             const products = container.querySelector('.detail-view-parts');
             const instances = product.instances ? product.instances : product[meta].instances;
-            products.innerHTML = instances; 
+            products.innerHTML = instances;
 
             const productsList = [...instances];
             if (app.sort) {
@@ -5905,6 +6054,10 @@
             vertex: document.querySelector("#pbr-vertex-shader").innerHTML,
             fragment: document.querySelector("#pbr-clear-fragment-shader").innerHTML,
         }
+        const wireframeSource = {
+            vertex: document.querySelector("#wireframe-vertex-shader").innerHTML,
+            fragment: document.querySelector("#wireframe-fragment-shader").innerHTML,
+        }
         const pickerShaderSource = {
             vertex: document.querySelector("#picker-vertex-shader").innerHTML,
             fragment: document.querySelector("#picker-fragment-shader").innerHTML,
@@ -6138,28 +6291,30 @@
 
             let i = 0;
             let c = 0;
-            while (segments.length && c < 1000) {
-                const n = (i + 1) % segments.length;
-                if (segments[i].end !== segments[n].start) {
-                    console.log('error tessellating');
-                    break;
-                }
-                const v = points[segments[i].end];
-                const d1 = subtract(v, points[segments[i].start]);
-                const d2 = subtract(points[segments[n].end], v);
+
+            const triangles = [];
+            while (segments.length > 3 && c < 1000) {
+                const segment1 = segments.shift();
+                const segment2 = segments.shift();
+
+                const v = points[segment1.end];
+                const d1 = subtract(v, points[segment1.start]);
+                const d2 = subtract(points[segment2.end], v);
                 const g = [0, d1[0] * d2[1] - d2[0] * d1[1], 0];
                 const sgn = dot(g, winding);
 
                 if (sgn > 0 && empty(v, Vector.scaled(d1, -1), d2)) {
-                    indices.push([segments[i].start, segments[i].end, segments[n].end]);
-                    segments[i].end = segments[n].end;
-                    segments.splice(n, 1);
+                    indices.push([segment1.start, segment1.end, segment2.end]);
+                    const segment3 = {start: segment2.end, end: segment1.start, inner: true};
+                    segments.push(segment3);
+                    triangles.push([segment1, segment2, segment3]);
                 }
-                i = (i + 1) % segments.length;
                 c++;
             }
+            indices.push([segments[0].start, segments[0].end, segments[1].end]);
+            triangles.push(segments);
 
-            return { winding, indices }
+            return { winding, indices, triangles };
         }
 
         /**
@@ -7570,7 +7725,7 @@
                 const height = ctx.canvas.height;
                 const start = toScreen(vector.point);
                 const end = toScreen(sum(vector.point, vector.direction));
- 
+
                 const delta = subtract(end, start);
                 const x1 = start[0] - delta[0] * start[1] / delta[1];
                 const y1 = start[1] - delta[1] * start[0] / delta[0];
@@ -7582,20 +7737,20 @@
                     if (x2 >= 0 & x2 <= width) {
                         ctx.lineTo(x2, height);
                     } else if (y1 >= 0 & y1 <= height) {
-                        ctx.lineTo(0, y1);                        
+                        ctx.lineTo(0, y1);
                     } else {
                         ctx.lineTo(width, y2);
                     }
                 } else if (y1 >= 0 & y1 <= height) {
-                    ctx.moveTo(0, y1);                        
+                    ctx.moveTo(0, y1);
                     if (x2 >= 0 & x2 <= width) {
                         ctx.lineTo(x2, height);
                     } else {
                         ctx.lineTo(width, y2);
                     }
                 } else if (x2 >= 0 & x2 <= width) {
-                    ctx.moveTo(x2, height);                        
-                    ctx.lineTo(width, y2);                        
+                    ctx.moveTo(x2, height);
+                    ctx.lineTo(width, y2);
                 }
             });
             ctx.stroke();
@@ -8438,13 +8593,13 @@
                 gl.bindVertexArray(this.buffers.vao);
                 gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.vertices);
 
-                gl.vertexAttribPointer(app.pbrShader.position, 3, gl.FLOAT, false, 32, 0);
+                gl.vertexAttribPointer(app.pbrShader.position, 3, gl.FLOAT, false, 36, 0);
                 gl.enableVertexAttribArray(app.pbrShader.position);
 
-                gl.vertexAttribPointer(app.pbrShader.normal, 3, gl.FLOAT, true, 32, 12);
+                gl.vertexAttribPointer(app.pbrShader.normal, 3, gl.FLOAT, true, 36, 12);
                 gl.enableVertexAttribArray(app.pbrShader.normal);
 
-                gl.vertexAttribPointer(app.pbrShader.coord, 2, gl.FLOAT, true, 32, 24);
+                gl.vertexAttribPointer(app.pbrShader.coord, 3, gl.FLOAT, true, 36, 24);
                 gl.enableVertexAttribArray(app.pbrShader.coord);
 
                 gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.instances);
@@ -8515,27 +8670,58 @@
             render() {
                 if (this.instances.length > 0) {
                     gl.bindVertexArray(this.buffers.vao);
-                    if (this.instances.length > 0) {
-                        if (this.initialise) {
-                            this.initialiseInstances();
-                            this.initialise = false;
-                        } else if (this.updateRequired) {
-                            this.updateData();
-                            this.updateRequired = false;
-                        }
-                        gl.uniform1i(app.pbrShader.effects, this.effects ?? 0);
-
-                        gl.bindVertexArray(this.buffers.vao);
-
-                        if (this.count > 0) {
-                            gl.drawArraysInstanced(this.mode, this.offset, this.count, this.instances.length);
-                        }
-                        if (this.buffers.indices && this.points > 0) {
-                            gl.drawElementsInstanced(this.mode, this.points, gl.UNSIGNED_SHORT, 0, this.instances.length);
-                        }
-                        gl.bindVertexArray(null);
+                    if (this.initialise) {
+                        this.initialiseInstances();
+                        this.initialise = false;
+                    } else if (this.updateRequired) {
+                        this.updateData();
+                        this.updateRequired = false;
                     }
+                    gl.uniform1i(app.pbrShader.effects, this.effects ?? 0);
+
+                    if (this.count > 0) {
+                        gl.drawArraysInstanced(this.mode, this.offset, this.count, this.instances.length);
+                    }
+                    if (this.buffers.indices && this.points > 0) {
+                        gl.drawElementsInstanced(this.mode, this.points, gl.UNSIGNED_SHORT, 0, this.instances.length);
+                    }
+                    gl.bindVertexArray(null);
                 }
+            }
+            wireframeRender() {
+                gl.uniformMatrix4fv(app.wireframeShader.projection, false, app.view.camera.projectionMatrix);
+                gl.uniformMatrix4fv(app.wireframeShader.view, false, app.view.camera.viewMatrix);
+
+                gl.uniform1f(app.wireframeShader.time, 0);
+                gl.uniform1f(app.wireframeShader.thickness, 0.01);
+                gl.uniform1f(app.wireframeShader.secondThickness, 0);
+
+                gl.uniform1f(app.wireframeShader.dashRepeats, 0);
+                gl.uniform1f(app.wireframeShader.dashLength, 0);
+
+                gl.uniform1i(app.wireframeShader.dashOverlap, 0);
+                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
+                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
+
+                gl.uniform1i(app.wireframeShader.seeThrough, 1);
+                gl.uniform1i(app.wireframeShader.insideAltColor, 0);
+                gl.uniform1i(app.wireframeShader.dualStroke, 0);
+
+                gl.uniform1i(app.wireframeShader.squeeze, 0);
+                gl.uniform1f(app.wireframeShader.squeezeMin, 0);
+                gl.uniform1f(app.wireframeShader.squeezeMax, 0);
+
+                gl.uniform3fv(app.wireframeShader.stroke, [1.0, 1.0, 0.0]);
+                gl.uniform3fv(app.wireframeShader.fill, [0.8, 0.8, 0.8]);
+
+                gl.bindVertexArray(this.buffers.vao);
+                if (this.count > 0) {
+                    gl.drawArraysInstanced(this.mode, this.offset, this.count, this.instances.length);
+                }
+                if (this.buffers.indices && this.points > 0) {
+                    gl.drawElementsInstanced(this.mode, this.points, gl.UNSIGNED_SHORT, 0, this.instances.length);
+                }
+                gl.bindVertexArray(null);
             }
             pickerRender() {
                 if (this.instances.length > 0) {
@@ -9148,9 +9334,9 @@
                     positions[6], positions[4],
                 ];
                 const vertexData = [...triangles.flatMap((t, i) => [
-                    ...t.p1, ...t.n, i % 2, i % 2,
-                    ...t.p2, ...t.n, 1, 0,
-                    ...t.p3, ...t.n, 0, 1]),
+                    ...t.p1, ...t.n, 0, 0, 0,
+                    ...t.p2, ...t.n, 1, 0, 1,
+                    ...t.p3, ...t.n, 0, 1, 1, ]),
                 ...lines.flatMap((p) => [...p, ...normalised(p)])];
 
                 Block.instanceGroup = new InstanceGroup(gl.TRIANGLES, 36, { vertexData });
@@ -9498,7 +9684,7 @@
                 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index);
             }
 
-            let stride = 32;
+            let stride = 36;
             let offset = 0;
 
             if (!fixed.colour) {
@@ -9527,9 +9713,9 @@
             gl.enableVertexAttribArray(app.pbrShader.normal);
             offset += 12;
 
-            gl.vertexAttribPointer(app.pbrShader.coord, 2, gl.FLOAT, true, stride, offset);
+            gl.vertexAttribPointer(app.pbrShader.coord, 3, gl.FLOAT, true, stride, offset);
             gl.enableVertexAttribArray(app.pbrShader.coord);
-            offset += 8;
+            offset += 12;
 
             if (fixed.colour) {
                 gl.disableVertexAttribArray(app.pbrShader.colour);
@@ -9768,9 +9954,9 @@
                     const points = triangle.map((point) => applyTransform(point, this.world));
                     const normal = cross(subtract(points[1], points[0]), subtract(points[2], points[0]));
                     return [
-                        ...points[0], ...normal, 0, 0, ...colour, 0.1, 1, 0.1, 0.3,
-                        ...points[1], ...normal, 0, 0, ...colour, 0.1, 1, 0.1, 0.3,
-                        ...points[2], ...normal, 0, 0, ...colour, 0.1, 1, 0.1, 0.3,];
+                        ...points[0], ...normal, 0, 0, 0, ...colour, 0.1, 1, 0.1, 0.3,
+                        ...points[1], ...normal, 0, 0, 0, ...colour, 0.1, 1, 0.1, 0.3,
+                        ...points[2], ...normal, 0, 0, 0, ...colour, 0.1, 1, 0.1, 0.3,];
                 });
                 return points;
             }
@@ -10079,7 +10265,7 @@
                 }
 
                 const positions = this.points.map((point) => applyTransform([point[0], 0, point[1]], this.world));
-                const vertices = positions.flatMap((point, i) => [...point, ...getNormal(i), (point[0] - this.minx) / this.width, (point[1] - this.miny) / this.depth, ...this.partColour]);
+                const vertices = positions.flatMap((point, i) => [...point, ...getNormal(i), (point[0] - this.minx) / this.width, (point[1] - this.miny) / this.depth, 0, ...this.partColour]);
                 this.vertexData = {
                     start: Room.vertices.length,
                     vertices,
@@ -11174,21 +11360,21 @@
 
                         const offset = normalised(sum(inOffset, outOffset));
                         // Each vertex is used multiple times with different normals for the different faces
-                        this.vertices.push(...outer, ...inOffset, 0, 0);
-                        this.vertices.push(...outer, ...outOffset, 0, 0);
-                        this.vertices.push(...outer, 0, -1, 0, 0, 0);
+                        this.vertices.push(...outer, ...inOffset, 0, 0, 0);
+                        this.vertices.push(...outer, ...outOffset, 0, 0, 0);
+                        this.vertices.push(...outer, 0, -1, 0, 0, 0, 0);
 
-                        this.vertices.push(...inner, ...Vector.scaled(inOffset, -1), 0, 0);
-                        this.vertices.push(...inner, ...Vector.scaled(outOffset, -1), 0, 0);
-                        this.vertices.push(...inner, 0, -1, 0, 0, 0);
+                        this.vertices.push(...inner, ...Vector.scaled(inOffset, -1), 0, 0, 0);
+                        this.vertices.push(...inner, ...Vector.scaled(outOffset, -1), 0, 0, 0);
+                        this.vertices.push(...inner, 0, -1, 0, 0, 0, 0);
 
-                        this.vertices.push(...sum(outer, [0, this.height, 0]), ...inOffset, 0, 0);
-                        this.vertices.push(...sum(outer, [0, this.height, 0]), ...outOffset, 0, 0);
-                        this.vertices.push(...sum(outer, [0, this.height, 0]), 0, 1, 0, 0, 0);
+                        this.vertices.push(...sum(outer, [0, this.height, 0]), ...inOffset, 0, 0, 0);
+                        this.vertices.push(...sum(outer, [0, this.height, 0]), ...outOffset, 0, 0, 0);
+                        this.vertices.push(...sum(outer, [0, this.height, 0]), 0, 1, 0, 0, 0, 0);
 
-                        this.vertices.push(...sum(inner, [0, this.height, 0]), ...Vector.scaled(inOffset, -1), 0, 0);
-                        this.vertices.push(...sum(inner, [0, this.height, 0]), ...Vector.scaled(outOffset, -1), 0, 0);
-                        this.vertices.push(...sum(inner, [0, this.height, 0]), 0, 1, 0, 0, 0);
+                        this.vertices.push(...sum(inner, [0, this.height, 0]), ...Vector.scaled(inOffset, -1), 0, 0, 0);
+                        this.vertices.push(...sum(inner, [0, this.height, 0]), ...Vector.scaled(outOffset, -1), 0, 0, 0);
+                        this.vertices.push(...sum(inner, [0, this.height, 0]), 0, 1, 0, 0, 0, 0);
 
                         this.indices.push(index * 12 + 1, index * 12 + 7, n * 12 + 0);
                         this.indices.push(index * 12 + 7, n * 12 + 6, n * 12 + 0);
@@ -11589,50 +11775,50 @@
                     const u4 = outer / this.outer;
 
                     if ((!closed && i === 0) || (this.segments[i].visible && !this.segments[p].visible)) {
-                        vertices.push(start[0][0], 0, start[0][1], ...segment.startNormal, 0, 0, ...parameters);
-                        vertices.push(start[1][0], 0, start[1][1], ...segment.startNormal, 1, 0, ...parameters);
-                        vertices.push(start[0][0], height, start[0][1], ...segment.startNormal, 1, 1, ...parameters);
-                        vertices.push(start[1][0], 0, start[1][1], ...segment.startNormal, 0, 0, ...parameters);
-                        vertices.push(start[0][0], height, start[0][1], ...segment.startNormal, 1, 1, ...parameters);
-                        vertices.push(start[1][0], height, start[1][1], ...segment.startNormal, 0, 1, ...parameters);
+                        vertices.push(start[0][0], 0, start[0][1], ...segment.startNormal, 0, 0, 0, ...parameters);
+                        vertices.push(start[1][0], 0, start[1][1], ...segment.startNormal, 1, 0, 0, ...parameters);
+                        vertices.push(start[0][0], height, start[0][1], ...segment.startNormal, 1, 1, 0, ...parameters);
+                        vertices.push(start[1][0], 0, start[1][1], ...segment.startNormal, 0, 0, 0, ...parameters);
+                        vertices.push(start[0][0], height, start[0][1], ...segment.startNormal, 1, 1, 0, ...parameters);
+                        vertices.push(start[1][0], height, start[1][1], ...segment.startNormal, 0, 1, 0, ...parameters);
                     }
 
-                    vertices.push(start[0][0], 0, start[0][1], 0, -1, 0, 0, 0, ...parameters);
-                    vertices.push(start[1][0], 0, start[1][1], 0, -1, 0, 1, 0, ...parameters);
-                    vertices.push(end[0][0], 0, end[0][1], 0, -1, 0, 1, 0, ...parameters);
-                    vertices.push(start[1][0], 0, start[1][1], 0, -1, 0, 0, 0, ...parameters);
-                    vertices.push(end[0][0], 0, end[0][1], 0, -1, 0, 1, 0, ...parameters);
-                    vertices.push(end[1][0], 0, end[1][1], 0, -1, 0, 0, 0, ...parameters);
+                    vertices.push(start[0][0], 0, start[0][1], 0, -1, 0, 0, 0, 0, ...parameters);
+                    vertices.push(start[1][0], 0, start[1][1], 0, -1, 0, 1, 0, 0, ...parameters);
+                    vertices.push(end[0][0], 0, end[0][1], 0, -1, 0, 1, 0, 0, ...parameters);
+                    vertices.push(start[1][0], 0, start[1][1], 0, -1, 0, 0, 0, 0, ...parameters);
+                    vertices.push(end[0][0], 0, end[0][1], 0, -1, 0, 1, 0, 0, ...parameters);
+                    vertices.push(end[1][0], 0, end[1][1], 0, -1, 0, 0, 0, 0, ...parameters);
 
-                    vertices.push(start[0][0], height, start[0][1], 0, 1, 0, 0, 1, ...parameters);
-                    vertices.push(start[1][0], height, start[1][1], 0, 1, 0, 1, 1, ...parameters);
-                    vertices.push(end[0][0], height, end[0][1], 0, 1, 0, 1, 1, ...parameters);
-                    vertices.push(start[1][0], height, start[1][1], 0, 1, 0, 0, 1, ...parameters);
-                    vertices.push(end[0][0], height, end[0][1], 0, 1, 0, 1, 1, ...parameters);
-                    vertices.push(end[1][0], height, end[1][1], 0, 1, 0, 0, 1, ...parameters);
+                    vertices.push(start[0][0], height, start[0][1], 0, 1, 0, 0, 1, 0, ...parameters);
+                    vertices.push(start[1][0], height, start[1][1], 0, 1, 0, 1, 1, 0, ...parameters);
+                    vertices.push(end[0][0], height, end[0][1], 0, 1, 0, 1, 1, 0, ...parameters);
+                    vertices.push(start[1][0], height, start[1][1], 0, 1, 0, 0, 1, 0, ...parameters);
+                    vertices.push(end[0][0], height, end[0][1], 0, 1, 0, 1, 1, 0, ...parameters);
+                    vertices.push(end[1][0], height, end[1][1], 0, 1, 0, 0, 1, 0, ...parameters);
 
-                    vertices.push(start[0][0], 0, start[0][1], ...segment.normal, u1, 0, ...parameters);
-                    vertices.push(start[0][0], height, start[0][1], ...segment.normal, u1, 0.5, ...parameters);
-                    vertices.push(end[0][0], 0, end[0][1], ...segment.normal, u2, 0, ...parameters);
-                    vertices.push(start[0][0], height, start[0][1], ...segment.normal, u1, 0.5, ...parameters);
-                    vertices.push(end[0][0], height, end[0][1], ...segment.normal, u2, 0.5, ...parameters);
-                    vertices.push(end[0][0], 0, end[0][1], ...segment.normal, u2, 0, ...parameters);
+                    vertices.push(start[0][0], 0, start[0][1], ...segment.normal, u1, 0, 0, ...parameters);
+                    vertices.push(start[0][0], height, start[0][1], ...segment.normal, u1, 0.5, 0, ...parameters);
+                    vertices.push(end[0][0], 0, end[0][1], ...segment.normal, u2, 0, 0, ...parameters);
+                    vertices.push(start[0][0], height, start[0][1], ...segment.normal, u1, 0.5, 0, ...parameters);
+                    vertices.push(end[0][0], height, end[0][1], ...segment.normal, u2, 0.5, 0, ...parameters);
+                    vertices.push(end[0][0], 0, end[0][1], ...segment.normal, u2, 0, 0, ...parameters);
 
-                    vertices.push(start[1][0], 0, start[1][1], ...Vector.scaled(segment.normal, -1), u3, 0.5, ...parameters);
-                    vertices.push(start[1][0], height, start[1][1], ...Vector.scaled(segment.normal, -1), u3, 1, ...parameters);
-                    vertices.push(end[1][0], 0, end[1][1], ...Vector.scaled(segment.normal, -1), u4, 0.5, ...parameters);
-                    vertices.push(start[1][0], height, start[1][1], ...Vector.scaled(segment.normal, -1), u3, 1, ...parameters);
-                    vertices.push(end[1][0], height, end[1][1], ...Vector.scaled(segment.normal, -1), u4, 1, ...parameters);
-                    vertices.push(end[1][0], 0, end[1][1], ...Vector.scaled(segment.normal, -1), u4, 0.5, ...parameters);
+                    vertices.push(start[1][0], 0, start[1][1], ...Vector.scaled(segment.normal, -1), u3, 0.5, 0, ...parameters);
+                    vertices.push(start[1][0], height, start[1][1], ...Vector.scaled(segment.normal, -1), u3, 1, 0, ...parameters);
+                    vertices.push(end[1][0], 0, end[1][1], ...Vector.scaled(segment.normal, -1), u4, 0.5, 0, ...parameters);
+                    vertices.push(start[1][0], height, start[1][1], ...Vector.scaled(segment.normal, -1), u3, 1, 0, ...parameters);
+                    vertices.push(end[1][0], height, end[1][1], ...Vector.scaled(segment.normal, -1), u4, 1, 0, ...parameters);
+                    vertices.push(end[1][0], 0, end[1][1], ...Vector.scaled(segment.normal, -1), u4, 0.5, 0, ...parameters);
 
                     if ((!closed && i === this.segments.length - 1)
                         || this.segments[i].visible && !this.segments[n].visible) {
-                        vertices.push(end[0][0], 0, end[0][1], ...segment.endNormal, 0, 0, ...parameters);
-                        vertices.push(end[1][0], 0, end[1][1], ...segment.endNormal, 1, 0, ...parameters);
-                        vertices.push(end[0][0], height, end[0][1], ...segment.endNormal, 1, 1, ...parameters);
-                        vertices.push(end[1][0], 0, end[1][1], ...segment.endNormal, 0, 0, ...parameters);
-                        vertices.push(end[0][0], height, end[0][1], ...segment.endNormal, 1, 1, ...parameters);
-                        vertices.push(end[1][0], height, end[1][1], ...segment.endNormal, 1, 1, ...parameters);
+                        vertices.push(end[0][0], 0, end[0][1], ...segment.endNormal, 0, 0, 0, ...parameters);
+                        vertices.push(end[1][0], 0, end[1][1], ...segment.endNormal, 1, 0, 0, ...parameters);
+                        vertices.push(end[0][0], height, end[0][1], ...segment.endNormal, 1, 1, 0, ...parameters);
+                        vertices.push(end[1][0], 0, end[1][1], ...segment.endNormal, 0, 0, 0, ...parameters);
+                        vertices.push(end[0][0], height, end[0][1], ...segment.endNormal, 1, 1, 0, ...parameters);
+                        vertices.push(end[1][0], height, end[1][1], ...segment.endNormal, 1, 1, 0, ...parameters);
                     }
                 });
 
@@ -12033,12 +12219,12 @@
                     length += Math.hypot(...vectors[i]);
                     const u2 = length / perimeter;
 
-                    vertices.push(point[0], 0, point[1], ...normal, 0, u1);
-                    vertices.push(point[0], this.height, point[1], ...normal, 1, u1);
-                    vertices.push(nextPoint[0], this.height, nextPoint[1], ...normal, 1, u2);
-                    vertices.push(point[0], 0, point[1], ...normal, 0, u1);
-                    vertices.push(nextPoint[0], this.height, nextPoint[1], ...normal, 1, u2);
-                    vertices.push(nextPoint[0], 0, nextPoint[1], ...normal, 0, u2);
+                    vertices.push(point[0], 0, point[1], ...normal, 0, u1, 0);
+                    vertices.push(point[0], this.height, point[1], ...normal, 1, u1, 0);
+                    vertices.push(nextPoint[0], this.height, nextPoint[1], ...normal, 1, u2, 0);
+                    vertices.push(point[0], 0, point[1], ...normal, 0, u1, 0);
+                    vertices.push(nextPoint[0], this.height, nextPoint[1], ...normal, 1, u2, 0);
+                    vertices.push(nextPoint[0], 0, nextPoint[1], ...normal, 0, u2, 0);
                 });
 
                 gl.bindBuffer(gl.ARRAY_BUFFER, this.vertex);
@@ -12159,9 +12345,18 @@
                 this.texture = addTexture(part._node.texture ?? 'white');
 
                 node = node ?? part._node;
+
                 if (!node.path) {
-                    const width = node.width ?? node.size[0] ?? 1;
-                    const length = node.length ?? node.size.at(-1) ?? 1;
+                    const size = this.node.size ?? [0, 0, 0];
+                    if (size.length === 2) {
+                        size[2] = size[1];
+                        size[1] = 0;
+                    }
+                    const length = this.node.length ?? 1;
+                    const width = this.node.width ?? 1;
+
+                    //const width = node.width ?? node.size[0] ?? 1;
+                    //const length = node.length ?? node.size.at(-1) ?? 1;
                     node.path = ['0 0', `h ${width}`, `v ${length}`, `h -${width}`];
                 }
                 this.getPoints(node);
@@ -12230,16 +12425,19 @@
                     return normalised([sign * v3[0], 0.1, sign * v3[1]]);
                 }
 
-                const vertices = this.points.flatMap((point, i) =>
-                    [point[0], 0, point[1], ...getNormal(i), (point[0] - this.minx) / this.width, (point[1] - this.miny) / this.height]);
-
+                const vertices = tessellation.triangles.flatMap((triangle) =>
+                    [this.points[triangle[0].start][0], 0, this.points[triangle[0].start][1], 0, 1, 0, 1, 0, 0,
+                     this.points[triangle[0].end][0], 0, this.points[triangle[0].end][1], 0, 1, 0, 0, 1, 0,
+                     this.points[triangle[1].end][0], 0, this.points[triangle[1].end][1], 0, 1, 0, 0, 0, 1,]);
+                
                 gl.bindBuffer(gl.ARRAY_BUFFER, this.vertex);
                 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
 
                 gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.indices);
                 gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
 
-                this.pointCount = indices.length;
+                //this.pointCount = indices.length;
+                this.pointCount = tessellation.triangles.length * 3;
             }
             get snapPoints() {
                 const positions = this.points.map((point) => [point[0], 0, point[1]]);
@@ -12252,7 +12450,7 @@
                     orientation,
                     colour: this.node.colour ?? [0.6, 0.3, 0.8],
                     emissivityColour: this.node.colour ?? [0, 0, 0],
-                    reflectivity: this.node.reflectivity ?? [0.04, 0.04, 0.04],
+                    reflectivity: this.node.reflectivity ?? [0.01, 0.01, 0.01],
                     materialParameters: [
                         this.node.roughness ?? 0.1,
                         !this.part.hidden ? (this.part.opacity ?? 1) : 0.5,
@@ -12261,9 +12459,46 @@
                     ],
                     texture: this.texture,
                 });
-                gl.uniform1i(app.pbrShader.effects, 3);
+                gl.uniform1i(app.pbrShader.effects, 0);
                 gl.bindVertexArray(this.vao);
-                gl.drawElements(gl.TRIANGLES, this.pointCount, gl.UNSIGNED_SHORT, 0);
+                //gl.drawElements(gl.TRIANGLES, this.pointCount, gl.UNSIGNED_SHORT, 0);
+                gl.drawArrays(gl.TRIANGLES, 0, this.pointCount);
+                gl.bindVertexArray(null);
+            }
+            wireframeRender() {
+                gl.vertexAttrib4f(app.wireframeShader.model + 0, ...this.world.slice(0, 4));
+                gl.vertexAttrib4f(app.wireframeShader.model + 1, ...this.world.slice(4, 8));
+                gl.vertexAttrib4f(app.wireframeShader.model + 2, ...this.world.slice(8, 12));
+                gl.vertexAttrib4f(app.wireframeShader.model + 3, ...this.world.slice(12, 16));
+
+                gl.uniformMatrix4fv(app.wireframeShader.projection, false, app.view.camera.projectionMatrix);
+                gl.uniformMatrix4fv(app.wireframeShader.view, false, app.view.camera.viewMatrix);
+
+                gl.uniform1f(app.wireframeShader.time, 0);
+                gl.uniform1f(app.wireframeShader.thickness, 0.003);
+                gl.uniform1f(app.wireframeShader.secondThickness, 0);
+
+                gl.uniform1f(app.wireframeShader.dashRepeats, 0);
+                gl.uniform1f(app.wireframeShader.dashLength, 0);
+
+                gl.uniform1i(app.wireframeShader.dashOverlap, 0);
+                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
+                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
+
+                gl.uniform1i(app.wireframeShader.seeThrough, 1);
+                gl.uniform1i(app.wireframeShader.insideAltColor, 0);
+                gl.uniform1i(app.wireframeShader.dualStroke, 0);
+
+                gl.uniform1i(app.wireframeShader.squeeze, 0);
+                gl.uniform1f(app.wireframeShader.squeezeMin, 0);
+                gl.uniform1f(app.wireframeShader.squeezeMax, 0);
+
+                gl.uniform3fv(app.wireframeShader.stroke, [1.0, 1.0, 0.0]);
+                gl.uniform3fv(app.wireframeShader.fill, [0.8, 0.8, 0.8]);
+
+                gl.bindVertexArray(this.vao);
+                //gl.drawElements(gl.TRIANGLES, this.pointCount, gl.UNSIGNED_SHORT, 0);
+                gl.drawArrays(gl.TRIANGLES, 0, this.pointCount);
                 gl.bindVertexArray(null);
             }
             pickerRender() {
@@ -12273,7 +12508,8 @@
                 gl.uniform4fv(app.pickerShader.id, id);
 
                 gl.bindVertexArray(this.vao);
-                gl.drawElements(gl.TRIANGLES, this.pointCount, gl.UNSIGNED_SHORT, 0);
+                //gl.drawElements(gl.TRIANGLES, this.pointCount, gl.UNSIGNED_SHORT, 0);
+                gl.drawArrays(gl.TRIANGLES, 0, this.pointCount);
                 gl.bindVertexArray(null);
             }
             reset() {
@@ -12470,10 +12706,10 @@
                             ]];
                             const normal = getNormal(points);
                             const index = vertices.length / 8;
-                            vertices.push(...points[0], ...normal, 0, 0);
-                            vertices.push(...points[1], ...normal, 0, 0);
-                            vertices.push(...points[2], ...normal, 0, 0);
-                            vertices.push(...points[3], ...normal, 0, 0);
+                            vertices.push(...points[0], ...normal, 0, 0, 0);
+                            vertices.push(...points[1], ...normal, 0, 0, 0);
+                            vertices.push(...points[2], ...normal, 0, 0, 0);
+                            vertices.push(...points[3], ...normal, 0, 0, 0);
                             indices.push(index, index + 1, index + 2);
                             indices.push(index + 3, index + 2, index + 1);
                         }
@@ -15024,7 +15260,7 @@ ${vectorFixed(closest[0].local)}`;
                             const [name, value] = field.split(/\s*=\s*/);
                             return { name, value };
                         });
-                        this.fields = [...line.fields];
+                    this.fields = [...line.fields];
                 },
                 processInstance(line, instance) {
                     instance[symbols.defaults] = line.fields;
@@ -15705,10 +15941,10 @@ ${vectorFixed(closest[0].local)}`;
                     if (other) {
                         Object.entries(other).forEach(([key, value]) =>
                             node[key] = node[key] ?? value);
-                            node[meta].isA = node[meta].isA || [];
-                            node[meta].isA.push(other);
-                            other[meta].instances = other[meta].instances || [];
-                            other[meta].instances.push(node);
+                        node[meta].isA = node[meta].isA || [];
+                        node[meta].isA.push(other);
+                        other[meta].instances = other[meta].instances || [];
+                        other[meta].instances.push(node);
                     } else {
                         node[item] = true;
                     }
@@ -17555,6 +17791,13 @@ ${vectorFixed(closest[0].local)}`;
                 ['projection', 'view', 'lightPosition1', 'lightColour1', 'lightPosition2', 'lightColour2', 'lightPosition3', 'lightColour3', 'cameraPosition', 'envTexture', 'pass', 'effects',]
             );
 
+            app.wireframeShader = makeProgram(wireframeSource,
+                ['model', 'position', 'coord'],
+                ['projection', 'view', 'cameraPosition', 'time', 'thickness', 'secondThickness', 'dashRepeats',
+                    'dashLength', 'dashOverlap', 'dashEnabled', 'dashAnimate', 'seeThrough', 'insideAltColor',
+                    'dualStroke', 'squeeze', 'squeezeMin', 'squeezeMax', 'stroke', 'fill'],
+            );
+
             app.pickerShader = makeProgram(pickerShaderSource,
                 ['position',],
                 ['id', 'model', 'viewProjection',],
@@ -17562,7 +17805,9 @@ ${vectorFixed(closest[0].local)}`;
 
             app.mirrorShader = makeProgram(mirrorShaderSource,
                 ['model', 'normalMatrix', 'position', 'normal'],
-                ['projection', 'view', 'envTexture', 'cameraPosition']
+                ['projection', 'view', 'cameraPosition', 'time', 'thickness', 'secondThickness', 'dashRepeats',
+                    'dashLength', 'dashOverlap', 'dashEnabled', 'dashAnimate', 'seeThrough', 'insideAltColor',
+                    'dualStroke', 'squeeze', 'squeezeMin', 'squeezeMax', 'stroke', 'fill'],
             );
             app.white = makeColourTexture('white');
 
@@ -19024,7 +19269,7 @@ ${vectorFixed(closest[0].local)}`;
                 this.direction = direction ?? [1, 0, 0];
             }
             async run() {
-                this.line = {point: this.point, direction: this.direction};
+                this.line = { point: this.point, direction: this.direction };
                 if (this.point && this.direction) {
                     addLine(this.line);
                 }
@@ -19437,7 +19682,7 @@ ${vectorFixed(closest[0].local)}`;
                 return new this();
             }
             constructor(target) {
-                super({target});
+                super({ target });
             }
             run() {
                 const partView = app.view.parts.get(this.target);
@@ -19472,7 +19717,7 @@ ${vectorFixed(closest[0].local)}`;
                 return new this();
             }
             constructor(target) {
-                super({target});
+                super({ target });
             }
             run() {
                 const partView = app.view.parts.get(this.target);
