@@ -548,7 +548,7 @@
             position: fixed;
             top: 1em;
             right: 0;
-            transform: translateX(80%);
+            transform: translateX(95%);
         }
 
         .data-status-control {
@@ -2820,8 +2820,8 @@
                     movement.y = event.clientY - this.last.y;
                     this.last.x = event.clientX;
                     this.last.y = event.clientY;
-
                 }
+                
                 this.moved = true;
                 const box = canvas.getBoundingClientRect();
                 const sightLine = subtract(app.view.camera.lookAt, app.view.camera.position);
@@ -3004,7 +3004,7 @@
          * Add point
          */
         class movePoint extends inputAction {
-            constructor(event, point) {
+            constructor(event, point, points = []) {
                 super(event);
                 this.point = point;
                 const box = canvas.getBoundingClientRect();
@@ -3022,26 +3022,90 @@
                         point: [0, 0, 0], normal: [0, 1, 0],
                     };
                 }
+                // Ignore points not on this plane
+                this.points = points.filter((point) => Math.hypot(...subtract(point, pointToPlane(point, this.plane))) < 1e-20);
+
+                this.points.push(...app.vectors.flatMap((vector) => planeIntercept(vector, this.plane) || []));
+                this.lines = app.vectors.filter((vector) =>
+                    Math.hypot(...subtract(vector.point, pointToPlane(vector.point, this.plane))) < 1e-20
+                    && dot(plane.normal, line.direction) < 1e-20);
+                app.points = this.points.map((point) => ({position: point, colour: 'green'}));
             }
             mouseMove(event) {
                 this.moved = true;
                 const box = canvas.getBoundingClientRect();
                 const x = event.clientX - box.left;
                 const y = event.clientY - box.top;
-                const mouseLine = getRay(x, y);
-                let point = planeIntercept(mouseLine, this.plane);
-                if (event.ctrlKey && this.reference) {
-                    const delta = subtract(point, this.reference);
-                    if (Math.abs(delta[0]) > Math.abs(delta[2])) {
-                        delta[2] = 0;
-                    } else {
-                        delta[0] = 0;
+
+                const nearest = { dist: 8 };
+                if (!event.shiftKey) {
+                    this.points.forEach((point, i) => {
+                        // Perform snapping in screen space.
+                        const screenPoint = toScreen(point);
+                        const d = Math.hypot(screenPoint[0] - x, screenPoint[1] - y);
+                        if (d < nearest.dist) {
+                            nearest.dist = d;
+                            nearest.point = point;
+                            nearest.index = i;
+                        }
+                    });
+                    app.points.forEach((point) => {
+                        if (point.position === nearest.point) {
+                            point.colour = 'red';
+                        } else {
+                            point.colour = 'green';
+                        }
+                    });
+                    if (!nearest.point) {
+                        const mouseLine = getRay(x, y);
+                        this.lines.forEach((vector) => {
+                            // Convert to 2d screen vector
+                            const start = toScreen(vector.point);
+                            const end = toScreen(sum(vector.point, vector.direction));
+                            const delta = subtract(end, start);
+                            const l = Math.hypot(...delta);
+
+                            // Determine the distance in 2d to use pixel based snapping
+                            const d = Math.abs((delta[0] * (start[1] - y) - (start[0] - x) * delta[1])) / l;
+
+                            if (d < nearest.dist) {
+                                nearest.dist = d;
+                                report(d);
+                                nearest.point = closestPoint(vector, mouseLine);
+                            }
+                        });
+                        if (nearest.point) {
+                            if (app.points.length > this.points.length) {
+                                app.points[app.points.length - 1].position = nearest.point;
+                            } else {
+                                app.points.push({ position: nearest.point, colour: 'blue' });
+                            }
+                        } else if (app.points.length > this.points.length) {
+                            app.points.pop();
+                        }
                     }
-                    point = sum(this.reference, delta);
                 }
-                this.point[0] = point[0];
-                this.point[1] = point[1];
-                this.point[2] = point[2];
+
+                if (nearest.point) {
+                    this.point[0] = nearest.point[0];
+                    this.point[1] = nearest.point[1];
+                    this.point[2] = nearest.point[2];
+                } else {
+                    const mouseLine = getRay(x, y);
+                    let point = planeIntercept(mouseLine, this.plane);
+                    if (event.ctrlKey && this.reference) {
+                        const delta = subtract(point, this.reference);
+                        if (Math.abs(delta[0]) > Math.abs(delta[2])) {
+                            delta[2] = 0;
+                        } else {
+                            delta[0] = 0;
+                        }
+                        point = sum(this.reference, delta);
+                    }
+                    this.point[0] = point[0];
+                    this.point[1] = point[1];
+                    this.point[2] = point[2];
+                }
             }
             end(event) {
             }
@@ -3357,17 +3421,19 @@
         /**
          * Input controls for adding / editing walls.
          */
-        class wallEditMode extends inputMode {
+        class editWallMode extends inputMode {
             static name = 'edit walls';
             constructor(action) {
                 super();
                 this.action = action;
                 const wall = this.action.wall;
                 this.wall = wall || new CreateWall();
+                this.points = app.allParts.flatMap((part) => app.view.parts.get(part) || []).flatMap((partView) => partView.points);
+
                 if (this.wall.points.length > 1) {
                     setAction(pickPoint, null, this.wall.points);
                 } else {
-                    setAction(movePoint, null, this.wall.points.at(-1));
+                    setAction(movePoint, null, this.wall.points.at(-1), this.points);
                     this.addPoint = true;
                 }
             }
@@ -3384,7 +3450,7 @@
                             next -= this.wall.points.length;
                         }
                         this.next = this.wall.points[next];
-                        setAction(movePoint, event, app.action.nearest.point);
+                        setAction(movePoint, event, app.action.nearest.point, this.points);
                         this.addPoint = false;
                     } else if (event.shiftKey) {
                         const box = canvas.getBoundingClientRect();
@@ -3392,7 +3458,7 @@
                         const y = event.clientY - box.top;
                         const mouseLine = getRay(x, y);
                         const point = planeIntercept(mouseLine, app.referencePlane);
-                        setAction(movePoint, event, point);
+                        setAction(movePoint, event, point, this.points);
                         this.wall.points.push(point);
                     } else {
                         setAction(rotateView, event);
@@ -3435,7 +3501,7 @@
                         this.wall.points.pop();
                         setAction(pickPoint, null, this.wall.points);
                     }
-                    this.action.inputs[3].node.checked = true;
+                    this.action.inputs.closed.node.checked = true;
                 } else if (event.key === 'i') {
                     this.wall.offsetDirection = this.wall.offsetDirection * -1;
                 } else if (event.key === '/' && app.action instanceof movePoint) {
@@ -3470,6 +3536,122 @@
                 return true;
             }
         }
+
+
+
+        /**
+         * Input controls for adding / editing polygons.
+         */
+        class editPolygonMode extends inputMode {
+            static name = 'edit polygon';
+            constructor(action) {
+                super();
+                this.action = action;
+                this.shape = this.action.shape;
+                this.points = app.allParts.flatMap((part) => app.view.parts.get(part) || []).flatMap((partView) => partView.points);
+
+                if (this.shape.points.length > 1) {
+                    setAction(pickPoint, null, this.shape.points);
+                } else {
+                    setAction(movePoint, null, this.shape.points.at(-1), this.points);
+                    this.addPoint = true;
+                }
+            }
+            mouseDown(event) {
+                if (app.action?.nearest) {
+                    if (app.action.nearest.dist < 8) {
+                        let previous = app.action.nearest.index - 1;
+                        if (previous < 0 && this.shape.closed && this.shape.points.length > 2) {
+                            previous += this.shape.points.length;
+                        }
+                        this.previous = this.shape.points[previous];
+                        let next = app.action.nearest.index + 1;
+                        if (next >= this.shape.points.length && this.shape.closed && this.shape.points.length > 2) {
+                            next -= this.shape.points.length;
+                        }
+                        this.next = this.shape.points[next];
+                        setAction(movePoint, event, app.action.nearest.point, this.points);
+                        this.addPoint = false;
+                    } else if (event.shiftKey) {
+                        const box = canvas.getBoundingClientRect();
+                        const x = event.clientX - box.left;
+                        const y = event.clientY - box.top;
+                        const mouseLine = getRay(x, y);
+                        const point = planeIntercept(mouseLine, app.referencePlane);
+                        setAction(movePoint, event, point, this.points);
+                        this.shape.points.push(point);
+                    } else {
+                        setAction(rotateView, event);
+                    }
+                } else if (app.action.mouseMove) {
+                    app.action.mouseMove(event);
+                }
+            }
+            completeAction() {
+                if (this.addPoint && app.action?.point) {
+                    app.action.reference = app.action.point;
+                    app.action.point = [...app.action.point];
+                    add(app.action.point, [1 * app.scale]);
+                    this.shape.addPoint(app.action.point);
+                } else if (app.action.moved) {
+                    setAction(pickPoint, null, this.shape.points);
+                }
+            }
+            mouseUp(event) {
+                if (document.pointerLockElement) {
+                    document.exitPointerLock();
+                }
+                this.completeAction();
+            }
+            keyDown(event) {
+                if (event.key === 'Enter') {
+                    this.completeAction();
+                } else if (event.key === 'Escape') {
+                    if (!app.action.nearest) {
+                        if (this.addPoint && this.shape.points.length > 2) {
+                            this.shape.points.pop();
+                        }
+                        setAction(pickPoint, null, this.shape.points);
+                    } else {
+                        app.mode.pop();
+                    }
+                    console.log(this.shape.path);
+                } else if (event.key === 'i') {
+                    this.shape.offsetDirection = this.shape.offsetDirection * -1;
+                } else if (event.key === '/' && app.action instanceof movePoint) {
+                    if (this.previous && this.next) {
+                        const p1 = [this.previous[0], 0, this.next[2]];
+                        const p2 = [this.next[0], 0, this.previous[2]];
+                        const d1 = Math.hypot(...subtract(app.action.point, p1));
+                        const d2 = Math.hypot(...subtract(app.action.point, p2));
+                        if (d1 < d2) {
+                            app.action.point[0] = p1[0];
+                            app.action.point[1] = p1[1];
+                            app.action.point[2] = p1[2];
+                        } else {
+                            app.action.point[0] = p2[0];
+                            app.action.point[1] = p2[1];
+                            app.action.point[2] = p2[2];
+                        }
+                        app.action.moved = true;
+                        setAction(pickPoint, null, this.shape.points);
+                    }
+                } else if (event.key === 'Delete' && app.action instanceof movePoint) {
+                    if (this.shape.points.length > 2) {
+                        const index = this.shape.points.indexOf(app.action.point);
+                        if (index > -1) {
+                            this.shape.points.splice(index, 1);
+                            setAction(pickPoint, null, this.shape.points);
+                        }
+                    }
+                } else {
+                    return false;
+                }
+                return true;
+            }
+        }
+
+
 
         /**
          * Stop movement and clear forces
@@ -4413,7 +4595,8 @@
 
                 let descend = !viewNode['on selection'];
 
-                if (viewNode.position && (!this.filter || test(viewNode, 'part', this.filter))) {
+                // Todo fix view / part filtering.
+                if (viewNode.position){ //} && (!this.filter || test(viewNode, 'part', this.filter))) {
                     if (viewNode.angle) {
                         const rotation = getRotation(viewNode.angle, viewNode.axis ?? [0, 1, 0]);
                         multiply(transform, rotation, transform);
@@ -4632,10 +4815,10 @@
                 }
                 this.items.forEach((item) => item.update());
 
-                    gl.useProgram(app.pbrShader.program);
+                gl.useProgram(app.pbrShader.program);
 
-                    gl.uniformMatrix4fv(app.pbrShader.projection, false, app.view.camera.projectionMatrix);
-                    gl.uniformMatrix4fv(app.pbrShader.view, false, app.view.camera.viewMatrix);
+                gl.uniformMatrix4fv(app.pbrShader.projection, false, app.view.camera.projectionMatrix);
+                gl.uniformMatrix4fv(app.pbrShader.view, false, app.view.camera.viewMatrix);
 
                 if (app.solid || !app.wireframe) {
                     gl.activeTexture(gl.TEXTURE0);
@@ -4675,6 +4858,9 @@
                 if (app.mode.at(-1).wall) {
                     app.mode.at(-1).wall.draw2d();
                 }
+                if (app.mode.at(-1).shape ) {
+                    app.mode.at(-1).shape.draw2d();
+                }
 
                 if (grid) {
                     drawGrid(grid);
@@ -4685,14 +4871,16 @@
                 this.renderQueue.forEach((item) => item.render());
 
                 if (app.wireframe) {
-                    if (app.seeThrough) {
+                    if (app.hiddenLines) {
                         gl.disable(gl.DEPTH_TEST);
                     } else {
                         gl.depthMask(true);
+                        gl.enable(gl.DEPTH_TEST);
                     }
                     gl.useProgram(app.wireframeShader.program);
                     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
                     gl.enable(gl.BLEND);
+                    setWireframeParameters();
                     this.renderQueue.forEach((item) => item.wireframeRender?.());
                 }
                 if (this.showPoints) {
@@ -5155,8 +5343,6 @@
             labels: [],
             connections: [],
             text: [],
-            solid: true,
-            wireframe: false,
             cullFaces: true,
             cornerOrigin: true,
             velocity: [0, 0, 0],
@@ -5180,7 +5366,7 @@
             deferred: new Map(),
             solid: true,
             wireframe: false,
-            seeThrough: 0,
+            hiddenLines: 0,
         };
         app.viewHistory.add(app.view);
 
@@ -6299,7 +6485,6 @@
                 return grad;
             });
 
-            let i = 0;
             let c = 0;
 
             const barycentric = [];
@@ -6316,11 +6501,11 @@
                 if (sgn > 0 && empty(v, Vector.scaled(d1, -1), d2)) {
                     indices.push([segment1.start, segment1.end, segment2.end]);
                     const segment3 = { start: segment1.start, end: segment2.end, inner: 1 };
-                    segments.push(segment3);
+                    segments.unshift(segment3);
                     barycentric.push([1, 0, segment1.inner], [segment2.inner, 1, 0], [0, 1, 1]);
-                    //barycentric.push([segment1.inner, segment2.inner, true]);
                 } else {
-                    segments.push(segment1, segment2);
+                    segments.unshift(segment2);
+                    segments.push(segment1);
                 }
                 c++;
             }
@@ -8702,31 +8887,6 @@
                 }
             }
             wireframeRender() {
-                gl.uniformMatrix4fv(app.wireframeShader.projection, false, app.view.camera.projectionMatrix);
-                gl.uniformMatrix4fv(app.wireframeShader.view, false, app.view.camera.viewMatrix);
-
-                gl.uniform1f(app.wireframeShader.time, 0);
-                gl.uniform1f(app.wireframeShader.thickness, 0.01);
-                gl.uniform1f(app.wireframeShader.secondThickness, 0);
-
-                gl.uniform1f(app.wireframeShader.dashRepeats, 0);
-                gl.uniform1f(app.wireframeShader.dashLength, 0);
-
-                gl.uniform1i(app.wireframeShader.dashOverlap, 0);
-                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
-                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
-
-                gl.uniform1i(app.wireframeShader.seeThrough, 1);
-                gl.uniform1i(app.wireframeShader.insideAltColor, 0);
-                gl.uniform1i(app.wireframeShader.dualStroke, 0);
-
-                gl.uniform1i(app.wireframeShader.squeeze, 0);
-                gl.uniform1f(app.wireframeShader.squeezeMin, 0);
-                gl.uniform1f(app.wireframeShader.squeezeMax, 0);
-
-                gl.uniform3fv(app.wireframeShader.stroke, [1.0, 1.0, 0.0]);
-                gl.uniform3fv(app.wireframeShader.fill, [0.8, 0.8, 0.8]);
-
                 gl.bindVertexArray(this.buffers.vao);
                 if (this.count > 0) {
                     gl.drawArraysInstanced(this.mode, this.offset, this.count, this.instances.length);
@@ -9653,7 +9813,7 @@
                         position: [t, t, 0],
                         normal: [0, 0, -1],
                         size: [this._size[0] - 2 * t, this._size[1] - 2 * t, t],
-                    },
+                    },/*
                     {
                         position: [0, this.size[1] - t, 0],
                         normal: [0, 1, 0],
@@ -9668,7 +9828,7 @@
                         position: [t, t, this._size[2] - t],
                         normal: [0, 0, 1],
                         size: [this._size[0] - 2 * t, this._size[1] - 2 * t, t],
-                    }];
+                    }*/];
 
                 const shapes = walls.map((wall) => {
                     const shape = new Block(app.view, this.part);
@@ -9836,6 +9996,38 @@
                     fixed.texture.height);
             }
         }
+
+        /**
+         * Set the parameters for wireframe rendering.
+         */
+        function setWireframeParameters(colour = [1.0, 1.0, 0.0]) {
+            gl.uniformMatrix4fv(app.wireframeShader.projection, false, app.view.camera.projectionMatrix);
+            gl.uniformMatrix4fv(app.wireframeShader.view, false, app.view.camera.viewMatrix);
+
+            gl.uniform1f(app.wireframeShader.time, 0);
+            gl.uniform1f(app.wireframeShader.thickness, 0.003);
+            gl.uniform1f(app.wireframeShader.secondThickness, 0);
+
+            gl.uniform1f(app.wireframeShader.dashRepeats, 0);
+            gl.uniform1f(app.wireframeShader.dashLength, 0);
+
+            gl.uniform1i(app.wireframeShader.dashOverlap, 0);
+            gl.uniform1i(app.wireframeShader.dashEnabled, 0);
+            gl.uniform1i(app.wireframeShader.dashEnabled, 0);
+
+            const seeThrough = app.solid || app.hiddenLines ? 1 : 0;
+            gl.uniform1i(app.wireframeShader.seeThrough, seeThrough);
+            gl.uniform1i(app.wireframeShader.insideAltColor, 0);
+            gl.uniform1i(app.wireframeShader.dualStroke, 0);
+
+            gl.uniform1i(app.wireframeShader.squeeze, 0);
+            gl.uniform1f(app.wireframeShader.squeezeMin, 0);
+            gl.uniform1f(app.wireframeShader.squeezeMax, 0);
+
+            gl.uniform3fv(app.wireframeShader.stroke, colour);
+            gl.uniform3fv(app.wireframeShader.fill, app.background);
+        }
+
 
         /**
          * Manage shed shapes.
@@ -11295,7 +11487,7 @@
          * Class used for interactive wall building.
          */
         class CreateWall {
-            constructor(parent, points = [0, 0, 0], height = 2400, inner = 50, outer = 50, closed = false, offset = -1, point = [0, 0, 0]) {
+            constructor(parent, points = [0, 0, 0], height = 2400, inner = 50, outer = 50, closed = false, offset = -1) {
                 this.offsetDirection = offset;
 
                 this.parent = parent;
@@ -11404,23 +11596,23 @@
                     } else if (index === 0) {
                         const outDirection = normalised(subtract(next, point));
                         const offset = cross(outDirection, [0, -1, 0]);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), ...outDirection, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), ...offset, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), 0, -1, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), ...outDirection, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), ...offset, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), 0, -1, 0, 0, 0, 0);
 
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), ...outDirection, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), ...Vector.scaled(offset, -1), 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), 0, -1, 0, 0, 0);
-
-
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), ...outDirection, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), ...offset, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), 0, 1, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), ...outDirection, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), ...Vector.scaled(offset, -1), 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), 0, -1, 0, 0, 0, 0);
 
 
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), ...outDirection, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), ...Vector.scaled(offset, -1), 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), 0, 1, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), ...outDirection, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), ...offset, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), 0, 1, 0, 0, 0, 0);
+
+
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), ...outDirection, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), ...Vector.scaled(offset, -1), 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), 0, 1, 0, 0, 0, 0);
 
                         this.indices.push(index * 12 + 1, index * 12 + 7, n * 12 + 0);
                         this.indices.push(index * 12 + 7, n * 12 + 6, n * 12 + 0);
@@ -11440,21 +11632,21 @@
                         const inDirection = normalised(subtract(point, previous));
                         const offset = cross(inDirection, [0, -1, 0]);
 
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), ...offset, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), ...inDirection, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), 0, -1, -0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), ...offset, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), ...inDirection, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0])), 0, -1, 0, 0, 0, 0);
 
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), ...Vector.scaled(offset, -1), 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), ...inDirection, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), 0, -1, -0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), ...Vector.scaled(offset, -1), 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), ...inDirection, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1])), 0, -1, 0, 0, 0, 0);
 
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), ...offset, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), ...inDirection, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), 0, 1, -0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), ...offset, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), ...inDirection, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, this.thickness[0]), [0, this.height, 0]), 0, 1, 0, 0, 0, 0);
 
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), ...Vector.scaled(offset, -1), 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), ...inDirection, 0, 0);
-                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), 0, 1, -0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), ...Vector.scaled(offset, -1), 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), ...inDirection, 0, 0, 0);
+                        this.vertices.push(...sum(point, Vector.scaled(offset, -this.thickness[1]), [0, this.height, 0]), 0, 1, 0, 0, 0, 0);
 
                         this.indices.push(index * 12 + 1, index * 12 + 4, index * 12 + 7);
                         this.indices.push(index * 12 + 7, index * 12 + 10, index * 12 + 4);
@@ -11556,6 +11748,190 @@
                 gl.bindVertexArray(this.buffers.vao);
                 gl.drawElements(gl.TRIANGLES, this.indices.length, gl.UNSIGNED_SHORT, 0);
                 gl.bindVertexArray(null);
+            }
+            pickerRender() {
+
+            }
+        }
+
+        /**
+         * Class used for interactive polygon building.
+         */
+        class CreatePolygon {
+            constructor(parent, points = [[0, 0, 0]], offset = -1) {
+                this.offsetDirection = offset;
+
+                this.parent = parent;
+                this.points = points;
+                this.world = identityMatrix();
+                this.texture = addTexture('white');
+
+                const fixed = {
+                    colour: [0.9, 0.4, 0.9],
+                    emissivityColour: [0, 0, 0],
+                    reflectivity: [0.04, 0.04, 0.04],
+                    materialParameters: [0.1, 1, 0.1, 0.3],
+                    texture: this.texture,
+                };
+                this.buffers = createPBRBuffers(fixed, identityMatrix(), true);
+
+                this.vertices = [];
+                this.pointCount = 0;
+
+                if (app.view) {
+                    app.view.renderQueue.push(this);
+                } else {
+                    app.pendingRender = app.pendingRender || [];
+                    app.pendingRender.push(this);
+                }
+            }
+            addPoint(point) {
+                this.points.push(point);
+                this.update();
+                actionHistory.save(actionHistory.id);
+            }
+            update() {
+                if (this.points < 2) {
+                    // Clear buffers
+                }
+            }
+
+            /**
+             * Convert the points to a path.
+             * 
+             * Assumed all points are in the x/z plane, i.e. ignores 'y' coordinate.
+             */
+            get path() {
+                let last;
+                const path = this.points.reduce((path, point) => {
+                    if (last) {
+                        if (last[0] == point [0]) {
+                            path.push(`v ${point[2] - last[2]}`);
+                        } else if (last[2] == point [2]) {
+                            path.push(`h ${point[0] - last[0]}`);
+                        } else {
+                            path.push(`${point[0]} ${point[2]}`);
+                        }
+                    } else {
+                        path.push(`${point[0]} ${point[2]}`);
+                    }
+                    last = point;
+                    return path;
+                }, []);
+                return path.join(', ');
+            }
+
+            calculateVertices() {
+                const tessellation = tessellate(this.points.map((point) => [point[0], point[2]]));
+                const indices = tessellation.indices.flatMap((triangle) => triangle);
+
+                const getNormal = (index) => {
+                    const next = (index + 1) % this.points.length;
+                    const previous = (index + this.points.length - 1) % this.points.length;
+                    const v1 = normalised(subtract(this.points[index], this.points[previous]));
+                    const v2 = normalised(subtract(this.points[index], this.points[next]));
+                    const sign = v1[0] * v2[1] - v1[1] * v2[0];
+                    const v3 = sum(v1, v2);
+                    return normalised([sign * v3[0], 0.1, sign * v3[1]]);
+                }
+
+                const vertices = indices.flatMap((index, i) =>
+                    [...this.points[index], 0, 1, 0, ...tessellation.barycentric[i]]);
+
+                gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.vertex);
+                gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
+
+                return indices.length;
+            }
+            draw2d() {
+                // Draw the user created points and lines
+                ctx.textAlign = 'center';
+                ctx.strokeStyle = 'yellow';
+                ctx.shadowColor = 'black';
+                ctx.shadowOffsetX = 1;
+                ctx.shadowOffsetY = 1;
+
+                ctx.beginPath();
+                this.points.forEach((point) => ctx.lineTo(...toScreen(point)));
+                ctx.stroke();
+
+                //ctx.fillStyle = point.colour || 'magenta';
+                this.points.forEach((point) => {
+                    const projected = toScreen(point);
+                    ctx.beginPath();
+                    ctx.arc(...projected, 5, 0, 2 * Math.PI);
+                    ctx.stroke();
+                });
+
+                // Add dimensions
+                if (this.points.length > 1) {
+                    ctx.fillStyle = 'darkgrey';
+                    ctx.font = '12px sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+
+                    const drawLine = (point, previous) => {
+                        const direction = subtract(point, previous);
+                        const offset = normalised(cross(direction, [0, this.offsetDirection, 0]));
+                        const start = sum(previous, Vector.scaled(offset, 250 * app.scale));
+                        const end = sum(point, Vector.scaled(offset, 250 * app.scale));
+                        const centre = toScreen(Vector.scaled(sum(start, end), 0.5));
+                        const length = Math.hypot(...direction);
+
+                        ctx.beginPath();
+                        ctx.moveTo(...toScreen(sum(previous, Vector.scaled(offset, 100 * app.scale))));
+                        ctx.lineTo(...toScreen(sum(previous, Vector.scaled(offset, 300 * app.scale))));
+                        ctx.moveTo(...toScreen(sum(point, Vector.scaled(offset, 100 * app.scale))));
+                        ctx.lineTo(...toScreen(sum(point, Vector.scaled(offset, 300 * app.scale))));
+                        ctx.moveTo(...toScreen(sum(previous, Vector.scaled(offset, 250 * app.scale))));
+                        ctx.lineTo(...toScreen(sum(point, Vector.scaled(offset, 250 * app.scale))));
+                        ctx.stroke();
+
+                        const text = `${length.toFixed(2)}${app.units}`;
+                        const size = ctx.measureText(text);
+                        const textHeight = size.fontBoundingBoxAscent + size.fontBoundingBoxDescent;
+                        ctx.clearRect(centre[0] - size.width / 2, centre[1] - size.fontBoundingBoxAscent, size.width, textHeight);
+                        ctx.fillText(text, ...centre);
+                    }
+
+                    this.points.slice(1).forEach((point, i) =>
+                        drawLine(point, this.points[i]));
+
+                    ctx.beginPath();
+                    ctx.lineTo(...toScreen(this.points[0]));
+                    ctx.lineTo(...toScreen(this.points.at(-1)));
+                    ctx.stroke();
+                    drawLine(this.points[0], this.points.at(-1));
+                }
+
+                if (app.action?.nearest && app.action.nearest.dist < 8) {
+                    ctx.strokeStyle = 'red';
+                    const projected = toScreen(app.action.nearest.point);
+                    ctx.beginPath();
+                    ctx.arc(...projected, 5, 0, 2 * Math.PI);
+                    ctx.stroke();
+                }
+            }
+            render() {
+                if (this.points.length > 2) {
+                    const count = this.calculateVertices();
+
+                    const orientation = extractRotation(this.world);
+                    setFixedPBRAttributes({
+                        world: this.world,
+                        orientation,
+                        colour: [0.4, 0.4, 0.4],
+                        emissivityColour: [0, 0, 0],
+                        reflectivity: [0.04, 0.04, 0.04],
+                        materialParameters: [0.1, 1, 0.1, 0.3],
+                        texture: this.texture,
+                    });
+                    gl.uniform1i(app.pbrShader.effects, 0);
+
+                    gl.bindVertexArray(this.buffers.vao);
+                    gl.drawArrays(gl.TRIANGLES, 0, count);
+                    gl.bindVertexArray(null);
+                }
             }
             pickerRender() {
 
@@ -11859,40 +12235,15 @@
                 gl.drawArrays(gl.TRIANGLES, 0, this.count);
                 gl.bindVertexArray(null);
             }
-            wireframeRender () {
+            wireframeRender() {
                 gl.vertexAttrib4f(app.wireframeShader.model + 0, ...this.world.slice(0, 4));
                 gl.vertexAttrib4f(app.wireframeShader.model + 1, ...this.world.slice(4, 8));
                 gl.vertexAttrib4f(app.wireframeShader.model + 2, ...this.world.slice(8, 12));
                 gl.vertexAttrib4f(app.wireframeShader.model + 3, ...this.world.slice(12, 16));
 
-                gl.uniformMatrix4fv(app.wireframeShader.projection, false, app.view.camera.projectionMatrix);
-                gl.uniformMatrix4fv(app.wireframeShader.view, false, app.view.camera.viewMatrix);
-
-                gl.uniform1f(app.wireframeShader.time, 0);
-                gl.uniform1f(app.wireframeShader.thickness, 0.003);
-                gl.uniform1f(app.wireframeShader.secondThickness, 0);
-
-                gl.uniform1f(app.wireframeShader.dashRepeats, 0);
-                gl.uniform1f(app.wireframeShader.dashLength, 0);
-
-                gl.uniform1i(app.wireframeShader.dashOverlap, 0);
-                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
-                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
-
-                gl.uniform1i(app.wireframeShader.seeThrough, app.seeThrough);
-                gl.uniform1i(app.wireframeShader.insideAltColor, 0);
-                gl.uniform1i(app.wireframeShader.dualStroke, 0);
-
-                gl.uniform1i(app.wireframeShader.squeeze, 0);
-                gl.uniform1f(app.wireframeShader.squeezeMin, 0);
-                gl.uniform1f(app.wireframeShader.squeezeMax, 0);
-
-                gl.uniform3fv(app.wireframeShader.stroke, [1.0, 1.0, 0.0]);
-                gl.uniform3fv(app.wireframeShader.fill, [0.3, 0.4, 0.8]);
-
                 gl.bindVertexArray(this.vao);
                 gl.drawArrays(gl.TRIANGLES, 0, this.count);
-                gl.bindVertexArray(null);                
+                gl.bindVertexArray(null);
             }
             pickerRender() {
                 gl.uniformMatrix4fv(app.pickerShader.model, false, this.world);
@@ -12525,31 +12876,6 @@
                 gl.vertexAttrib4f(app.wireframeShader.model + 1, ...this.world.slice(4, 8));
                 gl.vertexAttrib4f(app.wireframeShader.model + 2, ...this.world.slice(8, 12));
                 gl.vertexAttrib4f(app.wireframeShader.model + 3, ...this.world.slice(12, 16));
-
-                gl.uniformMatrix4fv(app.wireframeShader.projection, false, app.view.camera.projectionMatrix);
-                gl.uniformMatrix4fv(app.wireframeShader.view, false, app.view.camera.viewMatrix);
-
-                gl.uniform1f(app.wireframeShader.time, 0);
-                gl.uniform1f(app.wireframeShader.thickness, 0.003);
-                gl.uniform1f(app.wireframeShader.secondThickness, 0);
-
-                gl.uniform1f(app.wireframeShader.dashRepeats, 0);
-                gl.uniform1f(app.wireframeShader.dashLength, 0);
-
-                gl.uniform1i(app.wireframeShader.dashOverlap, 0);
-                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
-                gl.uniform1i(app.wireframeShader.dashEnabled, 0);
-
-                gl.uniform1i(app.wireframeShader.seeThrough, 1);
-                gl.uniform1i(app.wireframeShader.insideAltColor, 0);
-                gl.uniform1i(app.wireframeShader.dualStroke, 0);
-
-                gl.uniform1i(app.wireframeShader.squeeze, 0);
-                gl.uniform1f(app.wireframeShader.squeezeMin, 0);
-                gl.uniform1f(app.wireframeShader.squeezeMax, 0);
-
-                gl.uniform3fv(app.wireframeShader.stroke, [1.0, 1.0, 0.0]);
-                gl.uniform3fv(app.wireframeShader.fill, [0.8, 0.8, 0.8]);
 
                 gl.bindVertexArray(this.vao);
                 //gl.drawElements(gl.TRIANGLES, this.pointCount, gl.UNSIGNED_SHORT, 0);
@@ -13816,7 +14142,6 @@ ${vectorFixed(closest[0].local)}`;
                 variable.prior = definition.prior;
                 if (variable) {
                     const action = new SetVariableAction(variable);
-                    action.time = new Date(definition.time);
                     return action;
                 }
             }
@@ -13899,7 +14224,7 @@ ${vectorFixed(closest[0].local)}`;
                     }
                     addMoveCameraAction(end);
                 }
-            } else if (app.mode.at(-1) instanceof wallEditMode) {
+            } else if (app.mode.at(-1) instanceof editWallMode) {
                 const mouseLine = getRay(action.lastX, action.lastY);
                 const position = planeIntercept(mouseLine, { point: [0, 0, 0], normal: [0, 1, 0] });
                 action.newWall.addPoint(position);
@@ -16706,11 +17031,20 @@ ${vectorFixed(closest[0].local)}`;
         }
 
         /**
+         * Get the distance along a line to a plane.
+         */
+        function pointToPlane(point, plane) {
+            const n = normalised(plane.normal);
+            const d = dot(subtract(point, plane.point), n);
+            return subtract(point, Vector.scaled(n, d));
+        }
+
+        /**
          * Return the intercept point of a line and plane.
          */
         function planeIntercept(line, plane) {
             const t = distanceToPlane(line, plane);
-            return sum(line.point, Vector.scaled(line.direction, t));
+            return !isNaN(t) ? sum(line.point, Vector.scaled(line.direction, t)) : undefined;
         }
 
         /**
@@ -17066,7 +17400,7 @@ ${vectorFixed(closest[0].local)}`;
                 showView(app.picked.part, app.picked.part._node.views[0].name);
             } else {
                 if (!app.walk) {
-                    setView([-0.2, 0.2, 1], [0, 1, 0]);
+                    //setView([-0.2, 0.2, 1], [0, 1, 0]);
                 }
                 showShape(shape);
                 if (part.parts.length > 0) {
@@ -17282,9 +17616,9 @@ ${vectorFixed(closest[0].local)}`;
             q: (event) => up(),
             r: (event) => runAction(RightView), //setView([1, 0, 0]),
             s: (event) => forward(-2),
-            S: (event) => app.solid = !app.solid,
+            S: (event) => app.solid = 1 - app.solid,
             t: (event) => runAction(TopView), //setView([0, 1, 0], [0, 0, -1]),
-            T: (event) => app.seeThrough = 1 - app.seeThrough,
+            T: (event) => app.hiddenLines = 1 - app.hiddenLines,
             u: (event) => upright(),
             v: (event) => displayVariableDialog(),
             w: (event) => forward(2),
@@ -18129,6 +18463,7 @@ ${vectorFixed(closest[0].local)}`;
                         this.set(node.checked);
                         actionHistory.save(actionHistory.id);
                     });
+                    this.node = node;
                     return node;
                 }
             },
@@ -18754,7 +19089,7 @@ ${vectorFixed(closest[0].local)}`;
         /**
          *
          **/
-        class AddWall extends UserCommand {
+        class AddWall extends PartCommand {
             static name = 'add wall';
             static title = 'Add Wall';
             static inputs = [
@@ -18768,6 +19103,7 @@ ${vectorFixed(closest[0].local)}`;
                     }
                 },
                 {
+                    name: 'outer',
                     title: 'Outer Offset',
                     type: UserTypes.float,
                     default: 50,
@@ -18776,6 +19112,7 @@ ${vectorFixed(closest[0].local)}`;
                     }
                 },
                 {
+                    name: 'inner',
                     title: 'Inner Offset',
                     type: UserTypes.float,
                     default: 50,
@@ -18784,6 +19121,7 @@ ${vectorFixed(closest[0].local)}`;
                     }
                 },
                 {
+                    name: 'closed',
                     title: 'Closed',
                     type: UserTypes.bool,
                     default: false,
@@ -18796,13 +19134,13 @@ ${vectorFixed(closest[0].local)}`;
                 const action = new AddWall(
                     definition.parent,
                     definition.points,
-                    definition.inputs,
-                    definition.offset);
-                action.time = new Date(definition.time);
-                action.inputs.forEach((input) => input.value = definition[input.name]);
+                    definition.inputs.height,
+                    definition.inputs.outer,
+                    definition.inputs.inner,
+                    definition.inputs.closed);
                 return action;
             }
-            static fromParameters(parent, settings) {
+            static fromParameters(parent, settings = '') {
                 const values = settings.split(/\s*,\s*/g).map((i) => parseFloat(i));
                 const inputs = this.inputs.reduce((inputs, input, index) => {
                     if (values[index] !== undefined) {
@@ -18810,12 +19148,16 @@ ${vectorFixed(closest[0].local)}`;
                     }
                     return inputs;
                 }, {});
-                return new this(parent[0], [[0, 0, 0]], inputs);
+                return new this(parent[0], [[0, 0, 0]]);
             }
-            constructor(parent, points = [[0, 0, 0]], inputs) {
-                super(inputs);
+            constructor(parent, points = [[0, 0, 0]], height, outer, inner, closed) {
+                super();
                 this.parent = parent;
                 this.points = points;
+                this.height = height;
+                this.outer = outer;
+                this.inner = inner;
+                this.closed = closed;
             }
             async resolve() {
                 this.parent = await findPart(this.parent);
@@ -18838,10 +19180,15 @@ ${vectorFixed(closest[0].local)}`;
                 this.wall = new CreateWall(
                     this.parent,
                     this.points,
-                    ...this.inputs.map((input => input.value)),
+                    ...Object.values(this.inputs).map((input => input.value)),
                     this.offset);
-                app.mode.push(new wallEditMode(this));
+                app.mode.push(new editWallMode(this));
                 app.mode.at(-1).buttons = 1;
+            }
+            update() {
+                this.wall.height = this.height * app.scale;
+                this.wall.thickness = Vector.scaled([this.inner, this.outer], app.scale);
+                this.wall.closed = this.closed;
             }
         }
 
@@ -18917,7 +19264,6 @@ ${vectorFixed(closest[0].local)}`;
                 });
             }
         }
-
 
         /**
          * Add a shape to the currently selected parts.
@@ -19098,6 +19444,36 @@ ${vectorFixed(closest[0].local)}`;
                         shape.setWorld();
                     }
                 });
+            }
+        }
+
+        /**
+         * Add a rectangle to the currently selected parts.
+         **/
+        class AddPolygon extends AddShape {
+            static name = 'add polygon';
+            static title = 'Add Polygon';
+            static inputs = [
+                {
+                    name: 'parts',
+                    title: 'Parts',
+                    type: UserTypes.Parts,
+                },
+            ];
+            constructor(parts, inputs) {
+                super(parts, inputs);
+                this.parts = parts;
+                this.points = inputs.points;
+            }
+            run() {
+                this.shape = new CreatePolygon(
+                    this.parent,
+                    this.points,
+                    this.offset);
+                app.mode.push(new editPolygonMode(this));
+                app.mode.at(-1).buttons = 1;
+            }
+            update() {
             }
         }
 
@@ -20359,6 +20735,7 @@ ${vectorFixed(closest[0].local)}`;
             SetPosition,
             AddBlock,
             AddRectangle,
+            AddPolygon,
             SetColour,
             SetReflectivity,
             SetRoughness,
