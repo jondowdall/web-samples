@@ -1422,9 +1422,10 @@
         out vec3 vBarycentric;
 
         out vec3 vPosition;
+        out vec4 worldPosition;
 
         void main () {
-            vec4 worldPosition = model * vec4(position, 1.0);
+            worldPosition = model * vec4(position, 1.0);
             gl_Position = projection * view * worldPosition;
 
             vBarycentric = coord;
@@ -1440,6 +1441,7 @@
 
         in vec3 vBarycentric;
         in vec3 vPosition;
+        in vec4 worldPosition;
 
         uniform float time;
         uniform float thickness;
@@ -1478,10 +1480,18 @@
             return 1.0 - min(min(smoothed.x, smoothed.y), smoothed.z);
         }
 
+        // Returns 0.0 on the wireframe line, 1.0 inside the triangle
+        float edgeFactor(vec3 bary, float width, float feather) {
+            vec3 d = fwidth(bary);
+            vec3 f = smoothstep(d * (width - feather), d * (width + feather), bary);
+            return min(min(f.x, f.y), f.z);
+        }
+
         // This function returns the fragment color for our styled wireframe effect
         // based on the barycentric coordinates for this fragment
         vec4 getStyledWireframe (vec3 barycentric) {
             // this will be our signed distance for the wireframe edge
+
             float d = min(min(barycentric.x, barycentric.y), barycentric.z);
 
             // for dashed rendering, we can use this to get the 0 .. 1 value of the line length
@@ -1518,7 +1528,7 @@
             }
 
             // compute the anti-aliased stroke edge  
-            float edge = 1.0 - aastep(computedThickness, d);
+            float edge = (1.0 - edgeFactor(barycentric, thickness, thickness / 2.0));// 1.0 - aastep(computedThickness, d);
 
             // now compute the final color of the mesh
             vec4 outColor = vec4(0.0);
@@ -1563,7 +1573,15 @@
                 // Anti-aliased line factor
                 float edgeFactor = smoothstep(0.0, 1.0, line);
                 */
-                float edge = smoothstep(0.0, 1.0, 10.0 * length(fwidth(position)));
+                vec3 coord = worldPosition.xyz * 10.0;//uGridDensity;
+                
+                // Distance to nearest grid line, wrapped to avoid atan seam artifacts
+                vec3 grid = abs(fract(coord - 0.5) - 0.5) / fwidth(coord);
+                float line = min(grid.x, min(grid.y, grid.z));
+                
+                // Anti-aliased line factor
+                float edgeFactor = smoothstep(0.0, 1.0, line);
+                float edge = edgeFactor * smoothstep(0.0, 1.0, 10.0 * length(fwidth(position)));
 
                 if (seeThrough) {
                     fragmentColour = vec4(stroke, edge);
@@ -1596,6 +1614,7 @@
 
         out vec3 v_position;
         out vec3 v_normal;
+        out vec3 bary;
         out vec2 v_coord;
         out vec2 v_coord2;
         out vec3 v_colour;
@@ -1626,6 +1645,7 @@
             v_normal = rotationMatrix * normal;
             vec2 offset = textureParameters.xy;
             vec2 scale = textureParameters.zw;
+            bary = coord;
             v_coord = offset + scale * coord.xy;
             float up = abs(dot(vec3(0.0f, 1.0f, 0.0f), normal));
 
@@ -1669,6 +1689,7 @@
 
         in vec3 v_position;
         in vec3 v_normal;
+        in vec3 bary;
         in vec2 v_coord;
         in vec2 v_coord2;
         in vec3 v_colour;
@@ -1816,8 +1837,16 @@
                 occ = s1 * s2 * s3 * s4;
             }
 
-            //fragmentColour = vec4(lo * occ, opacity) * texture(surfaceTexture, v_coord);
-            fragmentColour = vec4(lo * occ, opacity);
+            if (effects == 4) {
+                const float offset = 0.6;
+                const float sharpness = 15.0;
+                float d = min(bary.x, min(bary.y, bary.z));
+                occ = 1.0 / (1.0 + exp(-sharpness * (d + 0.1)));
+            }
+
+            fragmentColour = vec4(lo * occ, opacity) * texture(surfaceTexture, v_coord);
+            //fragmentColour = vec4(lo * occ, opacity);
+            //fragmentColour = vec4(occ, occ, occ, opacity);
         }
     </script>
 
@@ -5419,7 +5448,7 @@
             wireframe: false,
             hiddenLines: 0,
 
-            thickness: 0.006,
+            thickness: 0.8,
             secondThickness: 0,
 
             dashRepeats: 0,
@@ -12132,7 +12161,7 @@
                     texture: this.texture,
                 });
 
-                gl.uniform1i(app.pbrShader.effects, 0);
+                gl.uniform1i(app.pbrShader.effects, 4);
                 gl.bindVertexArray(this.vao);
                 gl.drawArrays(gl.TRIANGLES, 0, this.count);
                 gl.bindVertexArray(null);
@@ -12717,13 +12746,6 @@
 
                 const vertices = indices.flatMap((index, i) =>
                     [this.points[index][0], 0, this.points[index][1], 0, 1, 0, ...tessellation.barycentric[i]]);
-
-                /*
-                const vertices = tessellation.triangles.flatMap((triangle) =>
-                    [this.points[triangle[0].start][0], 0, this.points[triangle[0].start][1], 0, 1, 0, 1, 0, 0,
-                     this.points[triangle[0].end][0], 0, this.points[triangle[0].end][1], 0, 1, 0, 0, 1, 0,
-                     this.points[triangle[1].end][0], 0, this.points[triangle[1].end][1], 0, 1, 0, 0, 0, 1,]);
-                */
 
                 gl.bindBuffer(gl.ARRAY_BUFFER, this.vertex);
                 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.DYNAMIC_DRAW);
@@ -17489,7 +17511,7 @@ ${vectorFixed(closest[0].local)}`;
             f: (event) => runAction(FrontView), //setView([0, 0, -1]),
             F: (event) => runAction(BackView), //setView([0, 0, 1]),
             g: (event) => app.view.drawGround = !app.view.drawGround,
-            h: (event) => hideSelected(event),
+            h: (event) => runAction(HideParts, [...app.selected]), //hideSelected(event),
             H: (event) => hideOthers(event),
             i: (event) => { app.solid = !app.solid; },
             l: (event) => runAction(LeftView), //setView([-1, 0, 0]),
@@ -20222,7 +20244,7 @@ ${vectorFixed(closest[0].local)}`;
         /**
          *
          **/
-        class HideParts extends UserCommand {
+        class HideParts extends PartCommand {
             static name = 'hide';
             static title = 'Hide Parts';
             static inputs = [
